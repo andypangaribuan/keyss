@@ -8,24 +8,28 @@
 
 function main {
   local options=(
-    "build   build the apk app"
+    "build   build the apk app, args: release, --install"
   )
 
   local selected="$1"
   if [[ -z "$selected" ]]; then
     selected=$(sq choose "$1" "options: " "${options[@]}")
+  else
+    shift
   fi
   [[ -z "$selected" ]] && return 0
 
   case "$selected" in
-    build) _build ;;
+    build) _build "$@" ;;
     *) echo "unknown option: $selected" ;;
   esac
 }
 
 
 function _build {
-  # built the apk app
+  local script_dir
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  "$script_dir/scripts/build-apk.sh" "$@"
 }
 
 
