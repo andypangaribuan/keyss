@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+
+# Copyright (c) 2026.
+# Created by Andy Pangaribuan. All Rights Reserved.
+# This product is protected by copyright and distributed under
+# licenses restricting copying, distribution and decompilation.
+
+
+function main {
+  local options=(
+    "build   build the apk app"
+  )
+
+  local selected="$1"
+  if [[ -z "$selected" ]]; then
+    selected=$(sq choose "$1" "options: " "${options[@]}")
+  fi
+  [[ -z "$selected" ]] && return 0
+
+  case "$selected" in
+    build) _build ;;
+    *) echo "unknown option: $selected" ;;
+  esac
+}
+
+
+function _build {
+  # built the apk app
+}
+
+
+main "$@"
