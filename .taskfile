@@ -8,7 +8,8 @@
 
 function main {
   local options=(
-    "build   build the apk app, args: release, --install"
+    "build     build the apk app, args: release, --install"
+    "install   install an apk from build/apk via adb"
   )
 
   local selected="$1"
@@ -21,6 +22,7 @@ function main {
 
   case "$selected" in
     build) _build "$@" ;;
+    install) _install "$@" ;;
     *) echo "unknown option: $selected" ;;
   esac
 }
@@ -30,6 +32,67 @@ function _build {
   local script_dir
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   "$script_dir/scripts/build-apk.sh" "$@"
+}
+
+
+function _install {
+  local script_dir apk_dir
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  apk_dir="$script_dir/build/apk"
+
+  if [[ ! -d "$apk_dir" ]]; then
+    echo "no apk directory found at $apk_dir (run './.taskfile build' first)"
+    return 1
+  fi
+
+  local options=()
+  local file filename size mtime
+  while IFS= read -r file; do
+    [[ -z "$file" ]] && continue
+    filename="$(basename "$file")"
+    size="$(du -h "$file" | awk '{print $1}')"
+    mtime="$(date -r "$file" '+%Y-%m-%d %H:%M')"
+    options+=("$(printf '%-28s (%s, %s)' "$filename" "$size" "$mtime")")
+  done < <(ls -t "$apk_dir"/*.apk 2>/dev/null || true)
+
+  if [[ ${#options[@]} -eq 0 ]]; then
+    echo "no apk found in $apk_dir (run './.taskfile build' first)"
+    return 1
+  fi
+
+  local selected="${1:-}"
+  if [[ -z "$selected" ]]; then
+    selected=$(sq choose "" "apk: " "${options[@]}")
+  fi
+  selected="${selected%% *}"
+  [[ -z "$selected" ]] && return 0
+
+  local apk_path="$apk_dir/$selected"
+  if [[ ! -f "$apk_path" ]]; then
+    echo "apk not found: $apk_path"
+    return 1
+  fi
+
+  local adb_bin=""
+  if command -v adb >/dev/null 2>&1; then
+    adb_bin="$(command -v adb)"
+  elif [[ -f "$script_dir/local.properties" ]]; then
+    local sdk_dir
+    sdk_dir="$(grep -E '^sdk\.dir=' "$script_dir/local.properties" | head -n 1 | cut -d'=' -f2-)"
+    if [[ -n "$sdk_dir" && -x "$sdk_dir/platform-tools/adb" ]]; then
+      adb_bin="$sdk_dir/platform-tools/adb"
+    fi
+  elif [[ -x "$HOME/Library/Android/sdk/platform-tools/adb" ]]; then
+    adb_bin="$HOME/Library/Android/sdk/platform-tools/adb"
+  fi
+
+  if [[ -z "$adb_bin" ]]; then
+    echo "adb not found in PATH or Android SDK"
+    return 1
+  fi
+
+  echo "==> Installing $apk_path via $adb_bin..."
+  "$adb_bin" install -r "$apk_path"
 }
 
 
