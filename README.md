@@ -73,22 +73,22 @@ Accessible from the launcher app, Android Keyboard Settings, or the **Top-Center
 
 ## Building & Installing
 
-### Using `.taskfile` (Recommended)
+### Using `task` (Recommended)
 ```bash
 # Interactive task menu
-./.taskfile
+task
 
 # Build debug APK -> build/apk/keyss-debug.apk
-./.taskfile build
+task build
 
 # Build release APK -> build/apk/keyss-release.apk
-./.taskfile build release
+task build release
 
 # Build and install debug APK directly via ADB
-./.taskfile build --install
+task build --install
 
 # Interactive APK picker from build/apk/ -> installs via ADB
-./.taskfile install
+task install
 ```
 
 ### Using the Build Script or Gradle Directly
