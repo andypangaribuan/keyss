@@ -6,7 +6,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
@@ -16,6 +18,7 @@ object EnglishWordSuggester {
     private const val MAX_LEARNED_WORDS = 800
 
     private val isInitStarted = AtomicBoolean(false)
+    private val pendingLoadedCallbacks = CopyOnWriteArrayList<() -> Unit>()
 
     @Volatile
     private var learnedPrefs: SharedPreferences? = null
@@ -86,7 +89,7 @@ object EnglishWordSuggester {
         "lets" to "let's"
     )
 
-    private val allContractions: List<String> = listOf(
+    private val allContractionsLower: List<Pair<String, String>> = listOf(
         "I'm", "I've", "I'll", "I'd",
         "don't", "can't", "won't", "didn't", "doesn't",
         "it's", "that's", "there's", "what's", "let's",
@@ -97,7 +100,7 @@ object EnglishWordSuggester {
         "haven't", "hasn't", "hadn't",
         "wouldn't", "couldn't", "shouldn't",
         "he's", "she's", "here's", "who's", "where's", "when's", "why's", "how's"
-    )
+    ).map { it.lowercase(Locale.ROOT) to it }
 
     private val nextWordBigrams: Map<String, List<String>> = mapOf(
         "i" to listOf("am", "have", "think"),
@@ -155,6 +158,14 @@ object EnglishWordSuggester {
             onLoaded?.invoke()
             return
         }
+        if (onLoaded != null) {
+            pendingLoadedCallbacks.add(onLoaded)
+            // Re-check after registering in case the background thread finished concurrently
+            if (isReady) {
+                drainLoadedCallbacks()
+                return
+            }
+        }
         if (!isInitStarted.compareAndSet(false, true)) return
         Thread({
             try {
@@ -195,13 +206,25 @@ object EnglishWordSuggester {
                 prefix1Index = p1Arr
                 prefix2Index = p2Arr
                 isReady = true
-                onLoaded?.invoke()
+                drainLoadedCallbacks()
             } catch (_: Exception) {
                 isInitStarted.set(false)
             }
         }, "keyss-en-dict").apply {
             isDaemon = true
             start()
+        }
+    }
+
+    private fun drainLoadedCallbacks() {
+        val snapshot = pendingLoadedCallbacks.toList()
+        if (snapshot.isEmpty()) return
+        pendingLoadedCallbacks.removeAll(snapshot.toSet())
+        snapshot.forEach { cb ->
+            try {
+                cb()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -231,7 +254,7 @@ object EnglishWordSuggester {
         if (!trimmed.all { (it in 'a'..'z') || (it in 'A'..'Z') || it == '\'' || it == '_' }) return
         if (trimmed.none { it.isLetter() }) return
 
-        val key = trimmed.lowercase()
+        val key = trimmed.lowercase(Locale.ROOT)
         val prevCount = learnedCounts[key] ?: 0
         if (prevCount == 0 && learnedCounts.size >= MAX_LEARNED_WORDS) {
             // Evict least-used entry to keep personal dictionary lean
@@ -244,7 +267,7 @@ object EnglishWordSuggester {
         }
         val nextCount = (prevCount + 1).coerceAtMost(9999)
         // Preserve display casing for camelCase / proper words, otherwise store lowercase
-        val display = if (trimmed.drop(1).any { it.isUpperCase() }) trimmed else key
+        val display = if (trimmed.drop(1).any { it in 'A'..'Z' }) trimmed else key
         learnedCounts[key] = nextCount
         learnedDisplay[key] = display
         _learnedWordCount.value = learnedCounts.size
@@ -268,7 +291,7 @@ object EnglishWordSuggester {
 
         val raw = currentWord.trim()
         if (raw.isEmpty()) {
-            val prev = previousWord.trim().lowercase()
+            val prev = previousWord.trim().lowercase(Locale.ROOT)
             if (prev.isEmpty()) return emptyList()
             return nextWordBigrams[prev]?.take(limit) ?: emptyList()
         }
@@ -278,31 +301,50 @@ object EnglishWordSuggester {
             return emptyList()
         }
 
-        val lower = raw.lowercase()
+        val lower = raw.lowercase(Locale.ROOT)
         val results = ArrayList<String>(limit)
         val seenLower = HashSet<String>(limit * 2)
 
         fun addCandidate(word: String) {
             if (results.size >= limit) return
             val formatted = applyCasing(word, raw)
-            val key = formatted.lowercase()
+            val key = formatted.lowercase(Locale.ROOT)
             if (seenLower.add(key)) {
                 results.add(formatted)
             }
         }
 
-        // 0) Personal learned words that match this prefix (boosted by user frequency)
+        // 0) Personal learned words that match this prefix (top-K selection without full sort)
         if (KeyssSettings.config.value.learnTypedWords && lower.length >= 2 && learnedCounts.isNotEmpty()) {
-            val learnedMatches = learnedCounts.entries
-                .asSequence()
-                .filter { (k, count) ->
-                    k.startsWith(lower) && (count >= 2 || k !in wordSet)
+            val topKeys = arrayOfNulls<String>(limit)
+            val topCounts = IntArray(limit) { -1 }
+            var matchedCount = 0
+            val knownDict = wordSet
+            for ((k, count) in learnedCounts) {
+                if (!k.startsWith(lower)) continue
+                if (count < 2 && k in knownDict) continue
+                // Insert into tiny sorted top-K array (higher count first, then shorter length)
+                var pos = matchedCount.coerceAtMost(limit)
+                while (pos > 0) {
+                    val prevKey = topKeys[pos - 1]!!
+                    val prevCnt = topCounts[pos - 1]
+                    val better = count > prevCnt || (count == prevCnt && k.length < prevKey.length)
+                    if (!better) break
+                    if (pos < limit) {
+                        topKeys[pos] = prevKey
+                        topCounts[pos] = prevCnt
+                    }
+                    pos--
                 }
-                .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.length })
-                .take(limit)
-                .toList()
-            for (entry in learnedMatches) {
-                val disp = learnedDisplay[entry.key] ?: entry.key
+                if (pos < limit) {
+                    topKeys[pos] = k
+                    topCounts[pos] = count
+                    if (matchedCount < limit) matchedCount++
+                }
+            }
+            for (i in 0 until matchedCount) {
+                val key = topKeys[i] ?: continue
+                val disp = learnedDisplay[key] ?: key
                 addCandidate(disp)
                 if (results.size >= limit) return results
             }
@@ -316,9 +358,9 @@ object EnglishWordSuggester {
 
         // 2) Apostrophe prefix contractions (e.g. "don'" -> "don't", "i'" -> "I'm", "I've", "I'll")
         if ('\'' in lower) {
-            for (c in allContractions) {
-                if (c.lowercase().startsWith(lower)) {
-                    addCandidate(c)
+            for ((cLower, cDisplay) in allContractionsLower) {
+                if (cLower.startsWith(lower)) {
+                    addCandidate(cDisplay)
                     if (results.size >= limit) return results
                 }
             }
@@ -367,19 +409,35 @@ object EnglishWordSuggester {
     }
 
     private fun applyCasing(candidate: String, typed: String): String {
+        var letterCount = 0
+        var firstLetterUpper = false
+        var allUpper = true
+        for (i in 0 until typed.length) {
+            val ch = typed[i]
+            val isUpper = ch in 'A'..'Z'
+            val isLower = ch in 'a'..'z'
+            if (isUpper || isLower) {
+                if (letterCount == 0) {
+                    firstLetterUpper = isUpper
+                }
+                if (isLower) {
+                    allUpper = false
+                }
+                letterCount++
+            }
+        }
+
         // Preserve canonical "I" / "I'm" / "I've" / "I'll" / "I'd"
         if (candidate == "I" || candidate.startsWith("I'")) {
-            return if (typed.length >= 2 && typed.all { !it.isLetter() || it.isUpperCase() }) {
-                candidate.uppercase()
+            return if (letterCount >= 2 && allUpper) {
+                candidate.uppercase(Locale.ROOT)
             } else {
                 candidate
             }
         }
-        val lettersOnly = typed.filter { it.isLetter() }
-        if (lettersOnly.isEmpty()) return candidate
-        val allUpper = lettersOnly.length >= 2 && lettersOnly.all { it.isUpperCase() }
-        if (allUpper) return candidate.uppercase()
-        if (lettersOnly[0].isUpperCase()) {
+        if (letterCount == 0) return candidate
+        if (letterCount >= 2 && allUpper) return candidate.uppercase(Locale.ROOT)
+        if (firstLetterUpper) {
             return candidate.replaceFirstChar { it.uppercaseChar() }
         }
         return candidate

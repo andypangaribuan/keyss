@@ -41,7 +41,7 @@ function _install {
   apk_dir="$script_dir/build/apk"
 
   if [[ ! -d "$apk_dir" ]]; then
-    echo "no apk directory found at $apk_dir (run './.taskfile build' first)"
+    echo "no apk directory found at $apk_dir (run 'task build' first)"
     return 1
   fi
 
@@ -56,7 +56,7 @@ function _install {
   done < <(ls -t "$apk_dir"/*.apk 2>/dev/null || true)
 
   if [[ ${#options[@]} -eq 0 ]]; then
-    echo "no apk found in $apk_dir (run './.taskfile build' first)"
+    echo "no apk found in $apk_dir (run 'task build' first)"
     return 1
   fi
 
@@ -76,13 +76,15 @@ function _install {
   local adb_bin=""
   if command -v adb >/dev/null 2>&1; then
     adb_bin="$(command -v adb)"
-  elif [[ -f "$script_dir/local.properties" ]]; then
+  fi
+  if [[ -z "$adb_bin" && -f "$script_dir/local.properties" ]]; then
     local sdk_dir
-    sdk_dir="$(grep -E '^sdk\.dir=' "$script_dir/local.properties" | head -n 1 | cut -d'=' -f2-)"
+    sdk_dir="$(grep -E '^sdk\.dir=' "$script_dir/local.properties" | head -n 1 | cut -d'=' -f2- | sed 's/\\//g')"
     if [[ -n "$sdk_dir" && -x "$sdk_dir/platform-tools/adb" ]]; then
       adb_bin="$sdk_dir/platform-tools/adb"
     fi
-  elif [[ -x "$HOME/Library/Android/sdk/platform-tools/adb" ]]; then
+  fi
+  if [[ -z "$adb_bin" && -x "$HOME/Library/Android/sdk/platform-tools/adb" ]]; then
     adb_bin="$HOME/Library/Android/sdk/platform-tools/adb"
   fi
 

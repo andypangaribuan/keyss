@@ -61,7 +61,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -185,6 +184,12 @@ fun rememberSamsungKeyboardColors(
     }
 }
 
+private val KeycapCornerShape = RoundedCornerShape(7.dp)
+private val PopupCornerShape = RoundedCornerShape(12.dp)
+private val TrackpadCornerShape = RoundedCornerShape(12.dp)
+private val BannerCornerShape = RoundedCornerShape(10.dp)
+private val MinimizedBarShape = RoundedCornerShape(2.dp)
+
 private data class KeyId(val row: Int, val col: Int)
 
 private data class KeyLayoutItem(
@@ -192,6 +197,116 @@ private data class KeyLayoutItem(
     val spec: KeySpec,
     val rect: Rect
 )
+
+private class KeyLayoutCache {
+    private var cachedMode: KeyboardMode? = null
+    private var cachedShiftState: ShiftState? = null
+    private var cachedCtrlActive = false
+    private var cachedTrackpadShift = false
+    private var cachedAltActive = false
+    private var cachedUiMovedToTop = false
+    private var cachedImeAction = Int.MIN_VALUE
+    private var cachedShowSubLabels = false
+    private var cachedIsSplit = false
+    private var cachedGridWidthPx = -1f
+    private var cachedRowHeightPx = -1f
+    private var cachedHGapPx = -1f
+    private var cachedVGapPx = -1f
+    private var cachedSidePadPx = -1f
+    private var cachedTopPadPx = -1f
+    private var cachedItems: List<KeyLayoutItem> = emptyList()
+
+    fun getOrCompute(
+        mode: KeyboardMode,
+        shiftState: ShiftState,
+        ctrlActive: Boolean,
+        trackpadShift: Boolean,
+        altActive: Boolean,
+        uiMovedToTop: Boolean,
+        imeAction: Int,
+        showSubLabels: Boolean,
+        isSplit: Boolean,
+        gridWidthPx: Float,
+        rowHeightPx: Float,
+        hGapPx: Float,
+        vGapPx: Float,
+        sidePadPx: Float,
+        topPadPx: Float
+    ): List<KeyLayoutItem> {
+        if (cachedMode == mode &&
+            cachedShiftState == shiftState &&
+            cachedCtrlActive == ctrlActive &&
+            cachedTrackpadShift == trackpadShift &&
+            cachedAltActive == altActive &&
+            cachedUiMovedToTop == uiMovedToTop &&
+            cachedImeAction == imeAction &&
+            cachedShowSubLabels == showSubLabels &&
+            cachedIsSplit == isSplit &&
+            cachedGridWidthPx == gridWidthPx &&
+            cachedRowHeightPx == rowHeightPx &&
+            cachedHGapPx == hGapPx &&
+            cachedVGapPx == vGapPx &&
+            cachedSidePadPx == sidePadPx &&
+            cachedTopPadPx == topPadPx
+        ) {
+            return cachedItems
+        }
+
+        val rows = when (mode) {
+            KeyboardMode.LETTERS -> SamsungLayouts.lettersRows(
+                shiftState = shiftState,
+                imeAction = imeAction,
+                showSubLabels = showSubLabels,
+                isSplit = isSplit
+            )
+            KeyboardMode.SYMBOLS_1 -> SamsungLayouts.symbolsPage1Rows(
+                imeAction = imeAction,
+                isSplit = isSplit
+            )
+            KeyboardMode.SYMBOLS_2 -> SamsungLayouts.symbolsPage2Rows(
+                ctrlActive = ctrlActive,
+                shiftActive = trackpadShift,
+                altActive = altActive,
+                uiMovedToTop = uiMovedToTop,
+                imeAction = imeAction,
+                isSplit = isSplit
+            )
+            KeyboardMode.TRACKPAD,
+            KeyboardMode.EMOJI,
+            KeyboardMode.CLIPBOARD -> emptyList()
+        }
+
+        val items = computeKeyLayoutItems(
+            rows = rows,
+            mode = mode,
+            isSplit = isSplit,
+            gridWidthPx = gridWidthPx,
+            rowHeightPx = rowHeightPx,
+            hGapPx = hGapPx,
+            vGapPx = vGapPx,
+            sidePadPx = sidePadPx,
+            topPadPx = topPadPx
+        )
+
+        cachedMode = mode
+        cachedShiftState = shiftState
+        cachedCtrlActive = ctrlActive
+        cachedTrackpadShift = trackpadShift
+        cachedAltActive = altActive
+        cachedUiMovedToTop = uiMovedToTop
+        cachedImeAction = imeAction
+        cachedShowSubLabels = showSubLabels
+        cachedIsSplit = isSplit
+        cachedGridWidthPx = gridWidthPx
+        cachedRowHeightPx = rowHeightPx
+        cachedHGapPx = hGapPx
+        cachedVGapPx = vGapPx
+        cachedSidePadPx = sidePadPx
+        cachedTopPadPx = topPadPx
+        cachedItems = items
+        return items
+    }
+}
 
 private data class KeyPreviewState(
     val text: String,
@@ -222,6 +337,7 @@ private class ActiveKeyTouch(
     var spaceLongPressFired: Boolean = false,
     var isBackspaceSwiping: Boolean = false,
     var backspaceSwipeLastX: Float = downPos.x,
+    var initialBackspaceCapture: KeyssInputMethodService.BackspaceCapture? = null,
     val swipeDeletedWords: ArrayDeque<String> = ArrayDeque(),
     var longPressJob: Job? = null,
     var repeatJob: Job? = null
@@ -229,6 +345,114 @@ private class ActiveKeyTouch(
 
 private fun isCharKey(spec: KeySpec): Boolean =
     spec.action is KeyAction.CommitText && !spec.isSpacebar
+
+private object HapticCache {
+    @Volatile
+    private var initialized = false
+    private var vibrator: Vibrator? = null
+    private var hasVibrator = false
+    private var hasAmplitudeControl = false
+
+    private val lightNormal = VibrationEffect.createOneShot(8L, 70)
+    private val lightTick = VibrationEffect.createOneShot(5L, 50)
+    private val lightLong = VibrationEffect.createOneShot(14L, 100)
+    private val medNormal = VibrationEffect.createOneShot(14L, 145)
+    private val medTick = VibrationEffect.createOneShot(8L, 95)
+    private val medLong = VibrationEffect.createOneShot(22L, 175)
+    private val strongNormal = VibrationEffect.createOneShot(22L, 230)
+    private val strongTick = VibrationEffect.createOneShot(12L, 150)
+    private val strongLong = VibrationEffect.createOneShot(32L, 255)
+
+    private val lightNormalDef = VibrationEffect.createOneShot(8L, VibrationEffect.DEFAULT_AMPLITUDE)
+    private val lightTickDef = VibrationEffect.createOneShot(5L, VibrationEffect.DEFAULT_AMPLITUDE)
+    private val lightLongDef = VibrationEffect.createOneShot(14L, VibrationEffect.DEFAULT_AMPLITUDE)
+    private val medNormalDef = VibrationEffect.createOneShot(14L, VibrationEffect.DEFAULT_AMPLITUDE)
+    private val medTickDef = VibrationEffect.createOneShot(8L, VibrationEffect.DEFAULT_AMPLITUDE)
+    private val medLongDef = VibrationEffect.createOneShot(22L, VibrationEffect.DEFAULT_AMPLITUDE)
+    private val strongNormalDef = VibrationEffect.createOneShot(22L, VibrationEffect.DEFAULT_AMPLITUDE)
+    private val strongTickDef = VibrationEffect.createOneShot(12L, VibrationEffect.DEFAULT_AMPLITUDE)
+    private val strongLongDef = VibrationEffect.createOneShot(32L, VibrationEffect.DEFAULT_AMPLITUDE)
+
+    private fun ensureInit(context: Context) {
+        if (initialized) return
+        synchronized(this) {
+            if (initialized) return
+            try {
+                val appCtx = context.applicationContext
+                val vib: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val vm = appCtx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                    vm?.defaultVibrator
+                } else {
+                    @Suppress("DEPRECATION")
+                    appCtx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                }
+                vibrator = vib
+                hasVibrator = vib?.hasVibrator() == true
+                hasAmplitudeControl = vib?.hasAmplitudeControl() == true
+            } catch (_: Exception) {
+                vibrator = null
+                hasVibrator = false
+            }
+            initialized = true
+        }
+    }
+
+    fun vibrateCustom(
+        context: Context,
+        strength: VibrationStrength,
+        isLongPress: Boolean,
+        isTick: Boolean
+    ): Boolean {
+        ensureInit(context)
+        val vib = vibrator
+        if (!hasVibrator || vib == null) return false
+        val effect = if (hasAmplitudeControl) {
+            when (strength) {
+                VibrationStrength.LIGHT -> when {
+                    isLongPress -> lightLong
+                    isTick -> lightTick
+                    else -> lightNormal
+                }
+                VibrationStrength.MEDIUM -> when {
+                    isLongPress -> medLong
+                    isTick -> medTick
+                    else -> medNormal
+                }
+                VibrationStrength.STRONG -> when {
+                    isLongPress -> strongLong
+                    isTick -> strongTick
+                    else -> strongNormal
+                }
+                VibrationStrength.SYSTEM -> return false
+            }
+        } else {
+            when (strength) {
+                VibrationStrength.LIGHT -> when {
+                    isLongPress -> lightLongDef
+                    isTick -> lightTickDef
+                    else -> lightNormalDef
+                }
+                VibrationStrength.MEDIUM -> when {
+                    isLongPress -> medLongDef
+                    isTick -> medTickDef
+                    else -> medNormalDef
+                }
+                VibrationStrength.STRONG -> when {
+                    isLongPress -> strongLongDef
+                    isTick -> strongTickDef
+                    else -> strongNormalDef
+                }
+                VibrationStrength.SYSTEM -> return false
+            }
+        }
+        return try {
+            vib.vibrate(effect)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+}
 
 internal fun performKeyHaptic(
     view: View,
@@ -240,42 +464,8 @@ internal fun performKeyHaptic(
     if (!config.touchVibrate) return
 
     if (config.vibrationStrength != VibrationStrength.SYSTEM) {
-        try {
-            val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                vm?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            }
-            if (vibrator != null && vibrator.hasVibrator()) {
-                val (durationMs, amplitude) = when (config.vibrationStrength) {
-                    VibrationStrength.LIGHT -> when {
-                        isLongPress -> 14L to 100
-                        isTick -> 5L to 50
-                        else -> 8L to 70
-                    }
-                    VibrationStrength.MEDIUM -> when {
-                        isLongPress -> 22L to 175
-                        isTick -> 8L to 95
-                        else -> 14L to 145
-                    }
-                    VibrationStrength.STRONG -> when {
-                        isLongPress -> 32L to 255
-                        isTick -> 12L to 150
-                        else -> 22L to 230
-                    }
-                    VibrationStrength.SYSTEM -> 10L to VibrationEffect.DEFAULT_AMPLITUDE
-                }
-                val effect = if (vibrator.hasAmplitudeControl()) {
-                    VibrationEffect.createOneShot(durationMs, amplitude)
-                } else {
-                    VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
-                }
-                vibrator.vibrate(effect)
-                return
-            }
-        } catch (_: Exception) {
+        if (HapticCache.vibrateCustom(context, config.vibrationStrength, isLongPress, isTick)) {
+            return
         }
     }
 
@@ -445,8 +635,12 @@ fun SamsungKeyboardScreen(
     val bottomPadding = 8.dp
     val totalKeyboardHeight = mainRowHeight * 4 + verticalGap * 3
     val headroomDp = KeyssInputMethodService.KEY_PREVIEW_HEADROOM_DP.dp
-    val showTopBar = mode != KeyboardMode.TRACKPAD &&
-        (config.wordSuggestions || config.showUtilityBar || ctrlActive || altActive)
+    val showTopBar = mode != KeyboardMode.TRACKPAD && (
+        config.showUtilityBar ||
+            ctrlActive ||
+            altActive ||
+            (config.wordSuggestions && mode != KeyboardMode.EMOJI && mode != KeyboardMode.CLIPBOARD)
+        )
     val topBarHeightDp = 40.dp
 
     val rowHeightPx = with(density) { mainRowHeight.toPx() }
@@ -460,9 +654,11 @@ fun SamsungKeyboardScreen(
     val spaceSlideStepPx = with(density) { 13.dp.toPx() }
     val backspaceSwipeThresholdPx = with(density) { 18.dp.toPx() }
     val backspaceSwipeStepPx = with(density) { 16.dp.toPx() }
+    val repeatCancelDistPx = with(density) { 48.dp.toPx() }
     val abortDragYThresholdPx = with(density) { -42.dp.toPx() }
     val verticalCancelTrackpadPx = with(density) { 24.dp.toPx() }
 
+    val layoutCache = remember { KeyLayoutCache() }
     val activeTouches = remember { LinkedHashMap<PointerId, ActiveKeyTouch>() }
     val physicallyPressedKeys = remember { mutableStateMapOf<KeyId, Boolean>() }
     val fadingPressedKeys = remember { mutableStateMapOf<KeyId, Long>() }
@@ -474,9 +670,18 @@ fun SamsungKeyboardScreen(
     var isSpacebarSlidingUi by remember { mutableStateOf(false) }
     var gridSize by remember { mutableStateOf(IntSize.Zero) }
 
-    LaunchedEffect(mode, isMinimized) {
+    // Auto-expire fresh quick-paste pill after its 2-minute TTL
+    LaunchedEffect(quickPasteText) {
+        if (quickPasteText != null) {
+            val remaining = ClipboardManagerStore.remainingQuickPasteTtlMs()
+            delay(remaining + 50L)
+            ClipboardManagerStore.getValidQuickPaste()
+        }
+    }
+
+    LaunchedEffect(mode, isMinimized, rowHeightPx, effectiveIsSplit) {
         TrackpadController.updateCursorAndOverlayState()
-        // Clear any lingering key touches/popups on mode or minimize transitions
+        // Clear any lingering key touches/popups on mode, minimize, or fold/unfold transitions
         activeTouches.values.forEach {
             it.longPressJob?.cancel()
             it.repeatJob?.cancel()
@@ -518,34 +723,26 @@ fun SamsungKeyboardScreen(
         }
     }
 
-    fun buildLiveRows(): List<List<KeySpec>> {
-        val liveMode = TrackpadController.mode.value
-        val liveImeAction = TrackpadController.imeAction.value
+    fun getLiveLayoutItems(gridWidthPx: Float): List<KeyLayoutItem> {
         val liveCfg = KeyssSettings.config.value
         val liveSplit = liveCfg.splitKeyboard && isUnfoldedOrWide
-        return when (liveMode) {
-            KeyboardMode.LETTERS -> SamsungLayouts.lettersRows(
-                shiftState = shiftState,
-                imeAction = liveImeAction,
-                showSubLabels = liveCfg.showSecondarySymbols,
-                isSplit = liveSplit
-            )
-            KeyboardMode.SYMBOLS_1 -> SamsungLayouts.symbolsPage1Rows(
-                imeAction = liveImeAction,
-                isSplit = liveSplit
-            )
-            KeyboardMode.SYMBOLS_2 -> SamsungLayouts.symbolsPage2Rows(
-                ctrlActive = ctrlActive,
-                shiftActive = TrackpadController.isTrackpadShiftActive.value,
-                altActive = altActive,
-                uiMovedToTop = TrackpadController.uiMovedToTop.value,
-                imeAction = liveImeAction,
-                isSplit = liveSplit
-            )
-            KeyboardMode.TRACKPAD,
-            KeyboardMode.EMOJI,
-            KeyboardMode.CLIPBOARD -> emptyList()
-        }
+        return layoutCache.getOrCompute(
+            mode = TrackpadController.mode.value,
+            shiftState = shiftState,
+            ctrlActive = ctrlActive,
+            trackpadShift = TrackpadController.isTrackpadShiftActive.value,
+            altActive = altActive,
+            uiMovedToTop = TrackpadController.uiMovedToTop.value,
+            imeAction = TrackpadController.imeAction.value,
+            showSubLabels = liveCfg.showSecondarySymbols,
+            isSplit = liveSplit,
+            gridWidthPx = gridWidthPx,
+            rowHeightPx = rowHeightPx,
+            hGapPx = hGapPx,
+            vGapPx = vGapPx,
+            sidePadPx = sidePadPx,
+            topPadPx = topPadPx
+        )
     }
 
     fun syncPhysicallyPressed() {
@@ -683,7 +880,8 @@ fun SamsungKeyboardScreen(
                 it.pointerId != excludeId &&
                     isCharKey(it.spec) &&
                     !it.isCommitted &&
-                    !it.isCancelled
+                    !it.isCancelled &&
+                    !it.isPunctuationPopupActive
             }
             .sortedBy { it.downTime }
         pending.forEach { commitCharTouch(it) }
@@ -804,7 +1002,7 @@ fun SamsungKeyboardScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
+                    .clip(MinimizedBarShape)
                     .background(Color(0xFFD6D6DF))
             )
         }
@@ -864,7 +1062,7 @@ fun SamsungKeyboardScreen(
                         suggestions = wordSuggestions,
                         showSuggestions = config.wordSuggestions,
                         showUtilityBar = config.showUtilityBar,
-                        quickPasteText = ClipboardManagerStore.getValidQuickPaste() ?: quickPasteText,
+                        quickPasteText = if (quickPasteText != null) ClipboardManagerStore.getValidQuickPaste() else null,
                         ctrlActive = ctrlActive,
                         altActive = altActive,
                         height = topBarHeightDp,
@@ -1008,17 +1206,7 @@ fun SamsungKeyboardScreen(
                                             //    so one-shot Shift turns off synchronously before the next letter is read.
                                             rolloverCommitEarlierChars(excludeId = change.id)
 
-                                            val layoutItems = computeKeyLayoutItems(
-                                                rows = buildLiveRows(),
-                                                mode = TrackpadController.mode.value,
-                                                isSplit = effectiveIsSplit,
-                                                gridWidthPx = size.width.toFloat(),
-                                                rowHeightPx = rowHeightPx,
-                                                hGapPx = hGapPx,
-                                                vGapPx = vGapPx,
-                                                sidePadPx = sidePadPx,
-                                                topPadPx = topPadPx
-                                            )
+                                            val layoutItems = getLiveLayoutItems(size.width.toFloat())
                                             val hit = findNearestKey(change.position, layoutItems)
                                             if (hit != null) {
                                                 val now = System.currentTimeMillis()
@@ -1093,7 +1281,17 @@ fun SamsungKeyboardScreen(
                                                         // Triggered on UP to prevent accidental dismissal
                                                     }
                                                     else -> {
-                                                        dispatchNonModifierAction(hit.spec.action)
+                                                        if (hit.spec.action is KeyAction.Backspace &&
+                                                            liveCfg.swipeBackspaceWordDelete &&
+                                                            !ctrlActive &&
+                                                            !altActive
+                                                        ) {
+                                                            manualShiftOff = false
+                                                            markHeldModifiersChording()
+                                                            touch.initialBackspaceCapture = TrackpadController.backspaceOneAndCapture()
+                                                        } else {
+                                                            dispatchNonModifierAction(hit.spec.action)
+                                                        }
                                                         if (hit.spec.isRepeatable) {
                                                             touch.repeatJob = scope.launch {
                                                                 delay(360L)
@@ -1127,14 +1325,34 @@ fun SamsungKeyboardScreen(
                                                     KeyssSettings.config.value.swipeBackspaceWordDelete
                                                 ) {
                                                     val totalDx = change.position.x - touch.downPos.x
+                                                    val totalDy = change.position.y - touch.downPos.y
                                                     if (!touch.isBackspaceSwiping) {
+                                                        if (abs(totalDy) > repeatCancelDistPx) {
+                                                            touch.repeatJob?.cancel()
+                                                        }
                                                         if (totalDx < -backspaceSwipeThresholdPx) {
                                                             touch.repeatJob?.cancel()
                                                             touch.isBackspaceSwiping = true
                                                             touch.backspaceSwipeLastX = change.position.x
-                                                            val deleted = TrackpadController.deletePreviousWord()
-                                                            if (deleted != null) {
-                                                                touch.swipeDeletedWords.addLast(deleted)
+                                                            val initialCap = touch.initialBackspaceCapture
+                                                            touch.initialBackspaceCapture = null
+                                                            val firstWordDeleted: String? = when {
+                                                                initialCap != null &&
+                                                                    initialCap.completedWholeWord &&
+                                                                    !initialCap.deletedText.isNullOrEmpty() -> initialCap.deletedText
+                                                                else -> {
+                                                                    val rest = TrackpadController.deletePreviousWord()
+                                                                    val initText = initialCap?.deletedText
+                                                                    when {
+                                                                        rest != null && initText != null -> rest + initText
+                                                                        rest != null -> rest
+                                                                        initText != null -> initText
+                                                                        else -> null
+                                                                    }
+                                                                }
+                                                            }
+                                                            if (firstWordDeleted != null) {
+                                                                touch.swipeDeletedWords.addLast(firstWordDeleted)
                                                                 performKeyHaptic(view, context, KeyssSettings.config.value, isTick = true)
                                                                 swipeDeleteBadge = SwipeDeleteState(
                                                                     deletedWordCount = touch.swipeDeletedWords.size,
@@ -1263,17 +1481,7 @@ fun SamsungKeyboardScreen(
                                                             showPreview(touch.spec.label, touch.rect, touch.isSubCharActive)
                                                         }
                                                         if (!touch.isCancelled) {
-                                                            val layoutItems = computeKeyLayoutItems(
-                                                                rows = buildLiveRows(),
-                                                                mode = TrackpadController.mode.value,
-                                                                isSplit = effectiveIsSplit,
-                                                                gridWidthPx = size.width.toFloat(),
-                                                                rowHeightPx = rowHeightPx,
-                                                                hGapPx = hGapPx,
-                                                                vGapPx = vGapPx,
-                                                                sidePadPx = sidePadPx,
-                                                                topPadPx = topPadPx
-                                                            )
+                                                            val layoutItems = getLiveLayoutItems(size.width.toFloat())
                                                             val insideHit = layoutItems.firstOrNull {
                                                                 it.rect.contains(change.position)
                                                             }
@@ -1291,6 +1499,14 @@ fun SamsungKeyboardScreen(
                                                                 startCharLongPressTimer(touch)
                                                             }
                                                         }
+                                                    }
+                                                } else if (touch.spec.isRepeatable) {
+                                                    val drift = hypot(
+                                                        change.position.x - touch.downPos.x,
+                                                        change.position.y - touch.downPos.y
+                                                    )
+                                                    if (drift > repeatCancelDistPx) {
+                                                        touch.repeatJob?.cancel()
                                                     }
                                                 }
                                                 change.consume()
@@ -1410,14 +1626,12 @@ fun SamsungKeyboardScreen(
                                     if (keySpec.isSplitGap) {
                                         Spacer(modifier = Modifier.weight(keySpec.weight))
                                     } else {
-                                        val keyId = KeyId(rowIndex, colIndex)
-                                        val isPhysicallyDown = physicallyPressedKeys[keyId] == true
-                                        val isGlowing = isPhysicallyDown || fadingPressedKeys.containsKey(keyId)
-                                        KeycapView(
+                                        KeycapSlot(
+                                            keyId = KeyId(rowIndex, colIndex),
                                             keySpec = keySpec,
                                             colors = colors,
-                                            isPhysicallyDown = isPhysicallyDown,
-                                            isHighlighted = isGlowing,
+                                            physicallyPressedKeys = physicallyPressedKeys,
+                                            fadingPressedKeys = fadingPressedKeys,
                                             isSpaceSliding = keySpec.isSpacebar && isSpacebarSlidingUi,
                                             modifier = Modifier
                                                 .weight(keySpec.weight)
@@ -1497,14 +1711,20 @@ private fun TrackpadModeView(
     val moveThresholdPx = with(density) { 3.2.dp.toPx() }
     val holdDragTriggerPx = with(density) { 6.dp.toPx() }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            TrackpadController.cancelActiveGestures()
+        }
+    }
+
     // Full Trackpad Touch Surface with corner black dots
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(totalHeight)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(TrackpadCornerShape)
             .background(colors.standardKeyBackground)
-            .border(1.dp, colors.functionalKeyPressed, RoundedCornerShape(12.dp))
+            .border(1.dp, colors.functionalKeyPressed, TrackpadCornerShape)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val firstDown = awaitFirstDown(requireUnconsumed = true)
@@ -1521,6 +1741,7 @@ private fun TrackpadModeView(
                     var twoFingerMovement = 0f
                     var isTwoFingerScrolling = false
                     var isOneFingerHoldDrag = false
+                    var didOneFingerHoldDrag = false
                     var primaryPointerId = firstDown.id
 
                     while (true) {
@@ -1549,8 +1770,10 @@ private fun TrackpadModeView(
                                     initialCursor.first,
                                     initialCursor.second
                                 )
+                                dragStartCursor = initialCursor
+                            } else {
+                                dragStartCursor = TrackpadController.getCursorPosition()
                             }
-                            dragStartCursor = TrackpadController.getCursorPosition()
                         }
 
                         if (isOneFingerHoldDrag) {
@@ -1619,6 +1842,7 @@ private fun TrackpadModeView(
 
                             if (shouldStartHoldDrag) {
                                 isOneFingerHoldDrag = true
+                                didOneFingerHoldDrag = true
                                 performKeyHaptic(view, context, KeyssSettings.config.value, isLongPress = true)
                                 TrackpadController.startDrag(dragStartCursor.first, dragStartCursor.second)
                                 if (sStep > 0f) {
@@ -1658,7 +1882,7 @@ private fun TrackpadModeView(
                         TrackpadController.endDrag()
                     } else if (isTwoFingerScrolling) {
                         TrackpadController.endScroll()
-                    } else {
+                    } else if (!didOneFingerHoldDrag) {
                         val duration = System.currentTimeMillis() - startTime
                         if (maxPointers == 1 && totalMovement <= singleTapSlopPx && duration < 350L) {
                             TrackpadController.setCursorPosition(
@@ -1750,9 +1974,9 @@ private fun TrackpadModeView(
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(BannerCornerShape)
                     .background(Color(0xCC2A2012))
-                    .border(1.dp, Color(0xFFFFC966), RoundedCornerShape(10.dp))
+                    .border(1.dp, Color(0xFFFFC966), BannerCornerShape)
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -1801,8 +2025,11 @@ private fun TrackpadConfigButton(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
                     isPressed = true
-                    val up = waitForUpOrCancellation()
-                    isPressed = false
+                    val up = try {
+                        waitForUpOrCancellation()
+                    } finally {
+                        isPressed = false
+                    }
                     if (up != null) {
                         up.consume()
                         currentOnClick()
@@ -1893,22 +2120,22 @@ private fun TrackpadShiftButton(
                 ),
             contentAlignment = Alignment.Center
         ) {
+            val shiftPath = remember { Path() }
             Canvas(modifier = Modifier.size(12.dp)) {
                 val strokeWidth = 1.6.dp.toPx()
                 val w = size.width
                 val h = size.height
                 val iconColor = if (isShiftActive) Color.White else Color(0xFFD6D6DF)
 
-                val shiftPath = Path().apply {
-                    moveTo(w * 0.50f, h * 0.10f)
-                    lineTo(w * 0.90f, h * 0.52f)
-                    lineTo(w * 0.67f, h * 0.52f)
-                    lineTo(w * 0.67f, h * 0.88f)
-                    lineTo(w * 0.33f, h * 0.88f)
-                    lineTo(w * 0.33f, h * 0.52f)
-                    lineTo(w * 0.10f, h * 0.52f)
-                    close()
-                }
+                shiftPath.reset()
+                shiftPath.moveTo(w * 0.50f, h * 0.10f)
+                shiftPath.lineTo(w * 0.90f, h * 0.52f)
+                shiftPath.lineTo(w * 0.67f, h * 0.52f)
+                shiftPath.lineTo(w * 0.67f, h * 0.88f)
+                shiftPath.lineTo(w * 0.33f, h * 0.88f)
+                shiftPath.lineTo(w * 0.33f, h * 0.52f)
+                shiftPath.lineTo(w * 0.10f, h * 0.52f)
+                shiftPath.close()
                 drawPath(
                     path = shiftPath,
                     color = iconColor,
@@ -2072,7 +2299,6 @@ private fun KeyPreviewPopupOverlay(
 
     val popupWidthDp = with(density) { popupWidthPx.toDp() }
     val popupHeightDp = with(density) { popupHeightPx.toDp() }
-    val shape = RoundedCornerShape(12.dp)
     val bgColor = if (preview.isSecondary) colors.accentKeyBackground else colors.popupBackground
     val borderColor = if (preview.isSecondary) Color.White.copy(alpha = 0.45f) else colors.popupBorder
     val textColor = if (preview.isSecondary) Color.White else colors.popupText
@@ -2082,10 +2308,10 @@ private fun KeyPreviewPopupOverlay(
             .offset { IntOffset(popupLeftPx.roundToInt(), popupTopPx.roundToInt()) }
             .width(popupWidthDp)
             .height(popupHeightDp)
-            .shadow(elevation = 8.dp, shape = shape, clip = false)
-            .clip(shape)
+            .shadow(elevation = 8.dp, shape = PopupCornerShape, clip = false)
+            .clip(PopupCornerShape)
             .background(bgColor)
-            .border(1.dp, borderColor, shape),
+            .border(1.dp, borderColor, PopupCornerShape),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -2097,6 +2323,28 @@ private fun KeyPreviewPopupOverlay(
             maxLines = 1
         )
     }
+}
+
+@Composable
+private fun KeycapSlot(
+    keyId: KeyId,
+    keySpec: KeySpec,
+    colors: SamsungKeyboardColors,
+    physicallyPressedKeys: Map<KeyId, Boolean>,
+    fadingPressedKeys: Map<KeyId, Long>,
+    isSpaceSliding: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val isPhysicallyDown = physicallyPressedKeys[keyId] == true
+    val isGlowing = isPhysicallyDown || fadingPressedKeys.containsKey(keyId)
+    KeycapView(
+        keySpec = keySpec,
+        colors = colors,
+        isPhysicallyDown = isPhysicallyDown,
+        isHighlighted = isGlowing,
+        isSpaceSliding = isSpaceSliding,
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -2134,24 +2382,22 @@ private fun KeycapView(
         else -> 21.sp
     }
 
-    val cornerShape = RoundedCornerShape(7.dp)
-
     // Keycap slot with tactile bottom bevel that physically depresses on touch
     Box(
         modifier = modifier
             .padding(top = if (isPhysicallyDown) 1.dp else 0.dp)
-            .clip(cornerShape)
+            .clip(KeycapCornerShape)
             .background(if (isPhysicallyDown) faceBgColor else colors.keyBevel)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(bottom = if (isPhysicallyDown) 0.dp else 1.5.dp)
-                .clip(cornerShape)
+                .clip(KeycapCornerShape)
                 .background(faceBgColor)
                 .then(
                     if (keySpec.isActiveModifier) {
-                        Modifier.border(1.5.dp, Color.White, cornerShape)
+                        Modifier.border(1.5.dp, Color.White, KeycapCornerShape)
                     } else {
                         Modifier
                     }
@@ -2241,6 +2487,9 @@ private fun KeyVectorIcon(
         else -> 17.dp
     }
 
+    val path1 = remember { Path() }
+    val path2 = remember { Path() }
+
     Canvas(modifier = Modifier.size(iconSize)) {
         val w = size.width
         val h = size.height
@@ -2256,19 +2505,18 @@ private fun KeyVectorIcon(
                 val bottomY = if (isCaps) h * 0.74f else h * 0.86f
                 val shoulderY = if (isCaps) h * 0.46f else h * 0.50f
                 val topY = if (isCaps) h * 0.08f else h * 0.12f
-                val arrowPath = Path().apply {
-                    moveTo(w * 0.50f, topY)
-                    lineTo(w * 0.88f, shoulderY)
-                    lineTo(w * 0.66f, shoulderY)
-                    lineTo(w * 0.66f, bottomY)
-                    lineTo(w * 0.34f, bottomY)
-                    lineTo(w * 0.34f, shoulderY)
-                    lineTo(w * 0.12f, shoulderY)
-                    close()
-                }
+                path1.reset()
+                path1.moveTo(w * 0.50f, topY)
+                path1.lineTo(w * 0.88f, shoulderY)
+                path1.lineTo(w * 0.66f, shoulderY)
+                path1.lineTo(w * 0.66f, bottomY)
+                path1.lineTo(w * 0.34f, bottomY)
+                path1.lineTo(w * 0.34f, shoulderY)
+                path1.lineTo(w * 0.12f, shoulderY)
+                path1.close()
                 val filled = (icon == KeyIcon.SHIFT_ON || icon == KeyIcon.SHIFT_CAPS_LOCK || isFilledModifier)
                 drawPath(
-                    path = arrowPath,
+                    path = path1,
                     color = color,
                     style = if (filled) Fill else strokeStyle
                 )
@@ -2284,15 +2532,14 @@ private fun KeyVectorIcon(
             }
 
             KeyIcon.BACKSPACE -> {
-                val bodyPath = Path().apply {
-                    moveTo(w * 0.32f, h * 0.20f)
-                    lineTo(w * 0.90f, h * 0.20f)
-                    lineTo(w * 0.90f, h * 0.80f)
-                    lineTo(w * 0.32f, h * 0.80f)
-                    lineTo(w * 0.10f, h * 0.50f)
-                    close()
-                }
-                drawPath(path = bodyPath, color = color, style = strokeStyle)
+                path1.reset()
+                path1.moveTo(w * 0.32f, h * 0.20f)
+                path1.lineTo(w * 0.90f, h * 0.20f)
+                path1.lineTo(w * 0.90f, h * 0.80f)
+                path1.lineTo(w * 0.32f, h * 0.80f)
+                path1.lineTo(w * 0.10f, h * 0.50f)
+                path1.close()
+                drawPath(path = path1, color = color, style = strokeStyle)
                 val xCx = w * 0.59f
                 val xCy = h * 0.50f
                 val r = w * 0.13f
@@ -2313,18 +2560,16 @@ private fun KeyVectorIcon(
             }
 
             KeyIcon.ENTER_RETURN -> {
-                val stemPath = Path().apply {
-                    moveTo(w * 0.80f, h * 0.22f)
-                    lineTo(w * 0.80f, h * 0.58f)
-                    lineTo(w * 0.22f, h * 0.58f)
-                }
-                drawPath(path = stemPath, color = color, style = strokeStyle)
-                val headPath = Path().apply {
-                    moveTo(w * 0.40f, h * 0.40f)
-                    lineTo(w * 0.20f, h * 0.58f)
-                    lineTo(w * 0.40f, h * 0.76f)
-                }
-                drawPath(path = headPath, color = color, style = strokeStyle)
+                path1.reset()
+                path1.moveTo(w * 0.80f, h * 0.22f)
+                path1.lineTo(w * 0.80f, h * 0.58f)
+                path1.lineTo(w * 0.22f, h * 0.58f)
+                drawPath(path = path1, color = color, style = strokeStyle)
+                path2.reset()
+                path2.moveTo(w * 0.40f, h * 0.40f)
+                path2.lineTo(w * 0.20f, h * 0.58f)
+                path2.lineTo(w * 0.40f, h * 0.76f)
+                drawPath(path = path2, color = color, style = strokeStyle)
             }
 
             KeyIcon.ENTER_SEARCH -> {
@@ -2353,43 +2598,39 @@ private fun KeyVectorIcon(
                     strokeWidth = stroke,
                     cap = StrokeCap.Round
                 )
-                val headPath = Path().apply {
-                    moveTo(w * 0.54f, h * 0.24f)
-                    lineTo(w * 0.82f, h * 0.50f)
-                    lineTo(w * 0.54f, h * 0.76f)
-                }
-                drawPath(path = headPath, color = color, style = strokeStyle)
+                path1.reset()
+                path1.moveTo(w * 0.54f, h * 0.24f)
+                path1.lineTo(w * 0.82f, h * 0.50f)
+                path1.lineTo(w * 0.54f, h * 0.76f)
+                drawPath(path = path1, color = color, style = strokeStyle)
             }
 
             KeyIcon.ENTER_SEND -> {
-                val planePath = Path().apply {
-                    moveTo(w * 0.14f, h * 0.18f)
-                    lineTo(w * 0.88f, h * 0.50f)
-                    lineTo(w * 0.14f, h * 0.82f)
-                    lineTo(w * 0.28f, h * 0.54f)
-                    lineTo(w * 0.56f, h * 0.50f)
-                    lineTo(w * 0.28f, h * 0.46f)
-                    close()
-                }
-                drawPath(path = planePath, color = color, style = Fill)
+                path1.reset()
+                path1.moveTo(w * 0.14f, h * 0.18f)
+                path1.lineTo(w * 0.88f, h * 0.50f)
+                path1.lineTo(w * 0.14f, h * 0.82f)
+                path1.lineTo(w * 0.28f, h * 0.54f)
+                path1.lineTo(w * 0.56f, h * 0.50f)
+                path1.lineTo(w * 0.28f, h * 0.46f)
+                path1.close()
+                drawPath(path = path1, color = color, style = Fill)
             }
 
             KeyIcon.ENTER_DONE -> {
-                val checkPath = Path().apply {
-                    moveTo(w * 0.18f, h * 0.52f)
-                    lineTo(w * 0.41f, h * 0.75f)
-                    lineTo(w * 0.84f, h * 0.27f)
-                }
-                drawPath(path = checkPath, color = color, style = strokeStyle)
+                path1.reset()
+                path1.moveTo(w * 0.18f, h * 0.52f)
+                path1.lineTo(w * 0.41f, h * 0.75f)
+                path1.lineTo(w * 0.84f, h * 0.27f)
+                drawPath(path = path1, color = color, style = strokeStyle)
             }
 
             KeyIcon.HIDE_KEYBOARD -> {
-                val chevronPath = Path().apply {
-                    moveTo(w * 0.22f, h * 0.36f)
-                    lineTo(w * 0.50f, h * 0.66f)
-                    lineTo(w * 0.78f, h * 0.36f)
-                }
-                drawPath(path = chevronPath, color = color, style = strokeStyle)
+                path1.reset()
+                path1.moveTo(w * 0.22f, h * 0.36f)
+                path1.lineTo(w * 0.50f, h * 0.66f)
+                path1.lineTo(w * 0.78f, h * 0.36f)
+                drawPath(path = path1, color = color, style = strokeStyle)
             }
 
             KeyIcon.MOVE_UI_TOP -> {
@@ -2407,12 +2648,11 @@ private fun KeyVectorIcon(
                     strokeWidth = stroke,
                     cap = StrokeCap.Round
                 )
-                val headPath = Path().apply {
-                    moveTo(w * 0.28f, h * 0.52f)
-                    lineTo(w * 0.50f, h * 0.30f)
-                    lineTo(w * 0.72f, h * 0.52f)
-                }
-                drawPath(path = headPath, color = color, style = strokeStyle)
+                path1.reset()
+                path1.moveTo(w * 0.28f, h * 0.52f)
+                path1.lineTo(w * 0.50f, h * 0.30f)
+                path1.lineTo(w * 0.72f, h * 0.52f)
+                drawPath(path = path1, color = color, style = strokeStyle)
             }
 
             KeyIcon.IME_PICKER -> {
@@ -2448,12 +2688,11 @@ private fun KeyVectorIcon(
                     strokeWidth = stroke,
                     cap = StrokeCap.Round
                 )
-                val head = Path().apply {
-                    moveTo(w * 0.24f, h * 0.44f)
-                    lineTo(w * 0.50f, h * 0.18f)
-                    lineTo(w * 0.76f, h * 0.44f)
-                }
-                drawPath(path = head, color = color, style = strokeStyle)
+                path1.reset()
+                path1.moveTo(w * 0.24f, h * 0.44f)
+                path1.lineTo(w * 0.50f, h * 0.18f)
+                path1.lineTo(w * 0.76f, h * 0.44f)
+                drawPath(path = path1, color = color, style = strokeStyle)
             }
 
             KeyIcon.ARROW_DOWN -> {
@@ -2464,12 +2703,11 @@ private fun KeyVectorIcon(
                     strokeWidth = stroke,
                     cap = StrokeCap.Round
                 )
-                val head = Path().apply {
-                    moveTo(w * 0.24f, h * 0.56f)
-                    lineTo(w * 0.50f, h * 0.82f)
-                    lineTo(w * 0.76f, h * 0.56f)
-                }
-                drawPath(path = head, color = color, style = strokeStyle)
+                path1.reset()
+                path1.moveTo(w * 0.24f, h * 0.56f)
+                path1.lineTo(w * 0.50f, h * 0.82f)
+                path1.lineTo(w * 0.76f, h * 0.56f)
+                drawPath(path = path1, color = color, style = strokeStyle)
             }
 
             KeyIcon.ARROW_LEFT -> {
@@ -2480,12 +2718,11 @@ private fun KeyVectorIcon(
                     strokeWidth = stroke,
                     cap = StrokeCap.Round
                 )
-                val head = Path().apply {
-                    moveTo(w * 0.44f, h * 0.24f)
-                    lineTo(w * 0.18f, h * 0.50f)
-                    lineTo(w * 0.44f, h * 0.76f)
-                }
-                drawPath(path = head, color = color, style = strokeStyle)
+                path1.reset()
+                path1.moveTo(w * 0.44f, h * 0.24f)
+                path1.lineTo(w * 0.18f, h * 0.50f)
+                path1.lineTo(w * 0.44f, h * 0.76f)
+                drawPath(path = path1, color = color, style = strokeStyle)
             }
 
             KeyIcon.ARROW_RIGHT -> {
@@ -2496,12 +2733,11 @@ private fun KeyVectorIcon(
                     strokeWidth = stroke,
                     cap = StrokeCap.Round
                 )
-                val head = Path().apply {
-                    moveTo(w * 0.56f, h * 0.24f)
-                    lineTo(w * 0.82f, h * 0.50f)
-                    lineTo(w * 0.56f, h * 0.76f)
-                }
-                drawPath(path = head, color = color, style = strokeStyle)
+                path1.reset()
+                path1.moveTo(w * 0.56f, h * 0.24f)
+                path1.lineTo(w * 0.82f, h * 0.50f)
+                path1.lineTo(w * 0.56f, h * 0.76f)
+                drawPath(path = path1, color = color, style = strokeStyle)
             }
 
             KeyIcon.NONE -> Unit

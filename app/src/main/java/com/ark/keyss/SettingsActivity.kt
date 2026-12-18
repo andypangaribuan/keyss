@@ -79,6 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -168,6 +169,7 @@ fun KeyssConfigurationScreen(
                     .clickable { onBack() },
                 contentAlignment = Alignment.Center
             ) {
+                val backArrowPath = remember { Path() }
                 Canvas(modifier = Modifier.size(18.dp)) {
                     val w = size.width
                     val h = size.height
@@ -180,12 +182,11 @@ fun KeyssConfigurationScreen(
                         strokeWidth = stroke,
                         cap = StrokeCap.Round
                     )
-                    val head = Path().apply {
-                        moveTo(w * 0.46f, h * 0.24f)
-                        lineTo(w * 0.20f, h * 0.50f)
-                        lineTo(w * 0.46f, h * 0.76f)
-                    }
-                    drawPath(path = head, color = Color.White, style = style)
+                    backArrowPath.reset()
+                    backArrowPath.moveTo(w * 0.46f, h * 0.24f)
+                    backArrowPath.lineTo(w * 0.20f, h * 0.50f)
+                    backArrowPath.lineTo(w * 0.46f, h * 0.76f)
+                    drawPath(path = backArrowPath, color = Color.White, style = style)
                 }
             }
 
@@ -494,7 +495,7 @@ fun KeyssConfigurationScreen(
 
                 SettingSliderRow(
                     title = "Cursor Speed",
-                    valueLabel = String.format("%.1fx", config.trackpadCursorSpeed),
+                    valueLabel = String.format(Locale.US, "%.1fx", config.trackpadCursorSpeed),
                     value = config.trackpadCursorSpeed,
                     valueRange = 0.5f..2.0f,
                     enabled = true,
@@ -508,7 +509,7 @@ fun KeyssConfigurationScreen(
 
                 SettingSliderRow(
                     title = "Two-Finger Scroll Speed",
-                    valueLabel = String.format("%.1fx", config.trackpadScrollSpeed),
+                    valueLabel = String.format(Locale.US, "%.1fx", config.trackpadScrollSpeed),
                     value = config.trackpadScrollSpeed,
                     valueRange = 0.5f..2.0f,
                     enabled = true,
@@ -659,7 +660,10 @@ fun KeyssConfigurationScreen(
                                 if (isAccessibilityConnected) Color(0xFF1F4E35) else Color(0xFF4D3816)
                             )
                             .clickable {
-                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                try {
+                                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                } catch (_: Exception) {
+                                }
                             }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
@@ -680,7 +684,10 @@ fun KeyssConfigurationScreen(
                 ) {
                     Button(
                         onClick = {
-                            context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+                            try {
+                                context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+                            } catch (_: Exception) {
+                            }
                         },
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2B2E38))
@@ -689,8 +696,8 @@ fun KeyssConfigurationScreen(
                     }
                     Button(
                         onClick = {
-                            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                            imm.showInputMethodPicker()
+                            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                            imm?.showInputMethodPicker()
                         },
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3E67D6))
@@ -1119,21 +1126,21 @@ private fun GuideBadge(type: GuideBadgeType, compact: Boolean = false) {
                     }
                 }
                 GuideBadgeType.SHIFT -> {
+                    val shiftGuidePath = remember { Path() }
                     Canvas(modifier = Modifier.size(iconSize)) {
                         val w = size.width
                         val h = size.height
-                        val path = Path().apply {
-                            moveTo(w * 0.50f, h * 0.12f)
-                            lineTo(w * 0.88f, h * 0.52f)
-                            lineTo(w * 0.66f, h * 0.52f)
-                            lineTo(w * 0.66f, h * 0.86f)
-                            lineTo(w * 0.34f, h * 0.86f)
-                            lineTo(w * 0.34f, h * 0.52f)
-                            lineTo(w * 0.12f, h * 0.52f)
-                            close()
-                        }
+                        shiftGuidePath.reset()
+                        shiftGuidePath.moveTo(w * 0.50f, h * 0.12f)
+                        shiftGuidePath.lineTo(w * 0.88f, h * 0.52f)
+                        shiftGuidePath.lineTo(w * 0.66f, h * 0.52f)
+                        shiftGuidePath.lineTo(w * 0.66f, h * 0.86f)
+                        shiftGuidePath.lineTo(w * 0.34f, h * 0.86f)
+                        shiftGuidePath.lineTo(w * 0.34f, h * 0.52f)
+                        shiftGuidePath.lineTo(w * 0.12f, h * 0.52f)
+                        shiftGuidePath.close()
                         drawPath(
-                            path = path,
+                            path = shiftGuidePath,
                             color = Color(0xFFD6D6DF),
                             style = Stroke(
                                 width = 1.35.dp.toPx(),

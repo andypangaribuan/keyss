@@ -152,31 +152,35 @@ object KeyssSettings {
 
     fun update(context: Context, transform: (KeyssConfig) -> KeyssConfig) {
         init(context)
-        val updated = transform(_config.value)
-        _config.value = updated
-        prefs?.edit()?.apply {
-            putBoolean(KEY_TOUCH_VIBRATE, updated.touchVibrate)
-            putString(KEY_VIBRATION_STRENGTH, updated.vibrationStrength.key)
-            putBoolean(KEY_TOUCH_SOUND, updated.touchSound)
-            putFloat(KEY_SOUND_VOLUME, updated.soundVolume)
-            putBoolean(KEY_WORD_SUGGESTIONS, updated.wordSuggestions)
-            putBoolean(KEY_SHOW_UTILITY_BAR, updated.showUtilityBar)
-            putBoolean(KEY_LEARN_WORDS, updated.learnTypedWords)
-            putBoolean(KEY_SPLIT_KEYBOARD, updated.splitKeyboard)
-            putBoolean(KEY_SWIPE_BACKSPACE_WORD, updated.swipeBackspaceWordDelete)
-            putBoolean(KEY_DOUBLE_SPACE_PERIOD, updated.doubleSpacePeriod)
-            putBoolean(KEY_PREVIEW_POPUP, updated.keyPreviewPopup)
-            putBoolean(KEY_SECONDARY_SYMBOLS, updated.showSecondarySymbols)
-            putInt(KEY_LONG_PRESS_DELAY, updated.longPressDelayMs)
-            putBoolean(KEY_AUTO_CAP, updated.autoCapitalization)
-            putBoolean(KEY_SPACEBAR_SLIDE, updated.spacebarCursorSlide)
-            putString(KEY_KEYBOARD_THEME, updated.keyboardTheme.key)
-            putString(KEY_KEYBOARD_HEIGHT, updated.keyboardHeight.key)
-            putString(KEY_CURSOR_SIZE, updated.cursorSize.key)
-            putFloat(KEY_TRACKPAD_CURSOR_SPEED, updated.trackpadCursorSpeed)
-            putFloat(KEY_TRACKPAD_SCROLL_SPEED, updated.trackpadScrollSpeed)
-            putInt(KEY_TRACKPAD_HOLD_DELAY, updated.trackpadHoldDelayMs)
-            apply()
+        synchronized(this) {
+            val current = _config.value
+            val updated = transform(current)
+            if (updated == current) return
+            _config.value = updated
+            prefs?.edit()?.apply {
+                putBoolean(KEY_TOUCH_VIBRATE, updated.touchVibrate)
+                putString(KEY_VIBRATION_STRENGTH, updated.vibrationStrength.key)
+                putBoolean(KEY_TOUCH_SOUND, updated.touchSound)
+                putFloat(KEY_SOUND_VOLUME, updated.soundVolume)
+                putBoolean(KEY_WORD_SUGGESTIONS, updated.wordSuggestions)
+                putBoolean(KEY_SHOW_UTILITY_BAR, updated.showUtilityBar)
+                putBoolean(KEY_LEARN_WORDS, updated.learnTypedWords)
+                putBoolean(KEY_SPLIT_KEYBOARD, updated.splitKeyboard)
+                putBoolean(KEY_SWIPE_BACKSPACE_WORD, updated.swipeBackspaceWordDelete)
+                putBoolean(KEY_DOUBLE_SPACE_PERIOD, updated.doubleSpacePeriod)
+                putBoolean(KEY_PREVIEW_POPUP, updated.keyPreviewPopup)
+                putBoolean(KEY_SECONDARY_SYMBOLS, updated.showSecondarySymbols)
+                putInt(KEY_LONG_PRESS_DELAY, updated.longPressDelayMs)
+                putBoolean(KEY_AUTO_CAP, updated.autoCapitalization)
+                putBoolean(KEY_SPACEBAR_SLIDE, updated.spacebarCursorSlide)
+                putString(KEY_KEYBOARD_THEME, updated.keyboardTheme.key)
+                putString(KEY_KEYBOARD_HEIGHT, updated.keyboardHeight.key)
+                putString(KEY_CURSOR_SIZE, updated.cursorSize.key)
+                putFloat(KEY_TRACKPAD_CURSOR_SPEED, updated.trackpadCursorSpeed)
+                putFloat(KEY_TRACKPAD_SCROLL_SPEED, updated.trackpadScrollSpeed)
+                putInt(KEY_TRACKPAD_HOLD_DELAY, updated.trackpadHoldDelayMs)
+                apply()
+            }
         }
     }
 

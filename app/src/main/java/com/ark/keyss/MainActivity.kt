@@ -10,7 +10,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -35,12 +38,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.platform.LocalContext
@@ -76,8 +81,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun KeyssSetupScreen() {
     val context = LocalContext.current
+    val isAccessibilityConnected by TrackpadController.isServiceConnected.collectAsState()
     var testText by remember { mutableStateOf("") }
-    var lastKeyLog by remember { mutableStateOf("Tap keys to test (Esc, Tab, Arrows on !#1 -> 1/2)") }
+    var lastKeyLog by remember { mutableStateOf("Tap keys to test (Esc, Tab, Ctrl, Opt, Arrows on !#1 → 1/2)") }
 
     Column(
         modifier = Modifier
@@ -96,7 +102,7 @@ fun KeyssSetupScreen() {
             color = Color.White
         )
         Text(
-            text = "Samsung-style keyboard with Esc, Tab, and Arrow keys on Symbols Page 2 (!#1 → 1/2).",
+            text = "Developer keyboard with MacBook-style trackpad, English suggestions, clipboard manager, and split unfolded layout.",
             fontSize = 14.sp,
             color = Color(0xFFB0B3C0)
         )
@@ -123,7 +129,10 @@ fun KeyssSetupScreen() {
                 ) {
                     Button(
                         onClick = {
-                            context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+                            try {
+                                context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+                            } catch (_: Exception) {
+                            }
                         },
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2F323D))
@@ -133,8 +142,8 @@ fun KeyssSetupScreen() {
 
                     Button(
                         onClick = {
-                            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                            imm.showInputMethodPicker()
+                            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                            imm?.showInputMethodPicker()
                         },
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3E67D6))
@@ -143,9 +152,62 @@ fun KeyssSetupScreen() {
                     }
                 }
 
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF16171D))
+                        .clickable {
+                            try {
+                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            } catch (_: Exception) {
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "3. Trackpad Cursor Service",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White
+                        )
+                        Text(
+                            text = if (isAccessibilityConnected) {
+                                "Connected — long-press Spacebar to open Trackpad"
+                            } else {
+                                "Tap to enable in Accessibility Settings"
+                            },
+                            fontSize = 12.sp,
+                            color = Color(0xFF9397A8)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (isAccessibilityConnected) Color(0xFF1F4E35) else Color(0xFF4D3816)
+                            )
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = if (isAccessibilityConnected) "Connected" else "Enable",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isAccessibilityConnected) Color(0xFF6CE5A2) else Color(0xFFFFC966)
+                        )
+                    }
+                }
+
                 Button(
                     onClick = {
-                        context.startActivity(Intent(context, SettingsActivity::class.java))
+                        try {
+                            context.startActivity(Intent(context, SettingsActivity::class.java))
+                        } catch (_: Exception) {
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282B36))

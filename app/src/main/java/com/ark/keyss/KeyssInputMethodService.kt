@@ -3,6 +3,7 @@ package com.ark.keyss
 import android.content.ClipboardManager
 import android.content.Context
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -36,20 +37,33 @@ class KeyssInputMethodService :
 
     companion object {
         const val KEY_PREVIEW_HEADROOM_DP = 58f
+        private val SMART_PUNCT_SET = setOf(".", ",", "?", "!", ";", ":")
     }
+
+    internal data class BackspaceCapture(
+        val deletedText: String?,
+        val completedWholeWord: Boolean
+    )
 
     private val lifecycleRegistry = LifecycleRegistry(this)
     override val viewModelStore = ViewModelStore()
     private val savedStateRegistryController = SavedStateRegistryController.create(this)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val keepAliveToken = Any()
+
+    @Volatile
+    private var isServiceDestroyed = false
     private var forceHideRequested = false
     private val shadowWordBuffer = StringBuilder()
     private var shadowPreviousWord = ""
     private var justAcceptedSuggestionWithSpace = false
     private var lastSpaceTapTimeMs = 0L
+    private var lastInternalEditUptimeMs = 0L
     private var clipboardManager: ClipboardManager? = null
     private val clipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
-        ClipboardManagerStore.syncFromSystemClipboard(this, markAsFreshQuickPaste = true)
+        if (!isServiceDestroyed) {
+            ClipboardManagerStore.syncFromSystemClipboard(this, markAsFreshQuickPaste = true)
+        }
     }
 
     override val lifecycle: Lifecycle
@@ -60,10 +74,15 @@ class KeyssInputMethodService :
 
     override fun onCreate() {
         super.onCreate()
+        isServiceDestroyed = false
         KeyssSettings.init(this)
         ClipboardManagerStore.init(this)
         EnglishWordSuggester.init(this) {
-            mainHandler.post { refreshSuggestions() }
+            mainHandler.post {
+                if (!isServiceDestroyed) {
+                    refreshSuggestions()
+                }
+            }
         }
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -75,6 +94,8 @@ class KeyssInputMethodService :
         savedStateRegistryController.performRestore(null)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
     }
+
+    override fun onEvaluateFullscreenMode(): Boolean = false
 
     override fun onCreateInputView(): View {
         val decorView = window?.window?.decorView
@@ -99,17 +120,22 @@ class KeyssInputMethodService :
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(editorInfo, restarting)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        if (!restarting) {
+            val currentMode = TrackpadController.mode.value
+            if (currentMode == KeyboardMode.EMOJI || currentMode == KeyboardMode.CLIPBOARD) {
+                TrackpadController.setMode(KeyboardMode.LETTERS)
+            }
+        }
         TrackpadController.setImeVisible(true)
         shadowWordBuffer.setLength(0)
         shadowPreviousWord = ""
         justAcceptedSuggestionWithSpace = false
         lastSpaceTapTimeMs = 0L
-        val latestBefore = ClipboardManagerStore.entries.value.firstOrNull { !it.isPinned }?.text
-        ClipboardManagerStore.syncFromSystemClipboard(this, markAsFreshQuickPaste = false)
-        val latestAfter = ClipboardManagerStore.entries.value.firstOrNull { !it.isPinned }?.text
-        if (latestAfter != null && latestAfter != latestBefore) {
-            ClipboardManagerStore.addCapturedClip(latestAfter, markAsFreshQuickPaste = true)
-        }
+        ClipboardManagerStore.syncFromSystemClipboard(
+            context = this,
+            markAsFreshQuickPaste = true,
+            onlyMarkFreshIfChanged = true
+        )
         syncEditorContext(editorInfo)
         refreshSuggestions()
     }
@@ -130,8 +156,31 @@ class KeyssInputMethodService :
             candidatesStart,
             candidatesEnd
         )
+        val isExternalCaretMove = newSelStart != newSelEnd ||
+            (SystemClock.uptimeMillis() - lastInternalEditUptimeMs > 180L)
+        if (isExternalCaretMove) {
+            justAcceptedSuggestionWithSpace = false
+            lastSpaceTapTimeMs = 0L
+            shadowWordBuffer.setLength(0)
+            shadowPreviousWord = ""
+        }
+        if (!TrackpadController.isImeVisible ||
+            TrackpadController.isMinimized.value ||
+            TrackpadController.mode.value == KeyboardMode.TRACKPAD
+        ) {
+            return
+        }
         TrackpadController.updateAutoCaps(queryShouldAutoCap(currentInputEditorInfo))
         refreshSuggestions()
+    }
+
+    internal fun refreshEditorUiState() {
+        if (isServiceDestroyed) return
+        mainHandler.post {
+            if (isServiceDestroyed) return@post
+            TrackpadController.updateAutoCaps(queryShouldAutoCap(currentInputEditorInfo))
+            refreshSuggestions()
+        }
     }
 
     override fun onComputeInsets(outInsets: Insets) {
@@ -201,7 +250,7 @@ class KeyssInputMethodService :
     }
 
     private fun isWordChar(ch: Char): Boolean =
-        (ch in 'a'..'z') || (ch in 'A'..'Z') || ch == '\''
+        (ch in 'a'..'z') || (ch in 'A'..'Z') || ch == '\'' || ch == '_'
 
     private data class WordContext(
         val currentWord: String,
@@ -230,7 +279,7 @@ class KeyssInputMethodService :
             null
         }
         // If caret is in the middle of an existing word, do not suggest partial replacements
-        if (!after.isNullOrEmpty() && after[0].isLetter()) {
+        if (!after.isNullOrEmpty() && (after[0].isLetter() || after[0] == '_')) {
             return WordContext("", "", false)
         }
 
@@ -244,10 +293,10 @@ class KeyssInputMethodService :
             while (i >= 0 && isWordChar(before[i])) {
                 i--
             }
-            // Skip identifier/URL/email contexts like user_name, http://foo, a@b, 123abc
+            // Skip URL/email/number-prefixed contexts like http://foo, a@b, 123abc
             if (i >= 0) {
                 val boundary = before[i]
-                if (boundary == '_' || boundary == '/' || boundary == '@' || boundary.isDigit()) {
+                if (boundary == '/' || boundary == '@' || boundary.isDigit()) {
                     return WordContext("", "", false)
                 }
             }
@@ -293,7 +342,9 @@ class KeyssInputMethodService :
         val ic = currentInputConnection ?: return
         val ctx = readWordContext()
         val toDelete = ctx.currentWord.length
+        lastInternalEditUptimeMs = SystemClock.uptimeMillis()
 
+        var insertedSpace = false
         ic.beginBatchEdit()
         try {
             if (toDelete > 0) {
@@ -310,16 +361,16 @@ class KeyssInputMethodService :
             } catch (_: Exception) {
                 null
             }
-            val needsSpace = after.isNullOrEmpty() || !after[0].isWhitespace()
-            ic.commitText(if (needsSpace) "$word " else word, 1)
+            insertedSpace = after.isNullOrEmpty() || !after[0].isWhitespace()
+            ic.commitText(if (insertedSpace) "$word " else word, 1)
         } finally {
             ic.endBatchEdit()
         }
 
         shadowWordBuffer.setLength(0)
         shadowPreviousWord = word
-        justAcceptedSuggestionWithSpace = true
-        lastSpaceTapTimeMs = SystemClock.uptimeMillis()
+        justAcceptedSuggestionWithSpace = insertedSpace
+        lastSpaceTapTimeMs = if (insertedSpace) SystemClock.uptimeMillis() else 0L
         if (isSuggestionsAllowedForEditor(currentInputEditorInfo)) {
             EnglishWordSuggester.recordTypedWord(this, word)
         }
@@ -327,8 +378,56 @@ class KeyssInputMethodService :
         refreshSuggestions()
     }
 
+    internal fun backspaceOneAndCapture(): BackspaceCapture {
+        val ic = currentInputConnection ?: return BackspaceCapture(null, false)
+        lastInternalEditUptimeMs = SystemClock.uptimeMillis()
+        justAcceptedSuggestionWithSpace = false
+        lastSpaceTapTimeMs = 0L
+
+        val selected = try {
+            ic.getSelectedText(0)
+        } catch (_: Exception) {
+            null
+        }
+        if (!selected.isNullOrEmpty()) {
+            ic.commitText("", 1)
+            shadowWordBuffer.setLength(0)
+            shadowPreviousWord = ""
+            TrackpadController.updateAutoCaps(queryShouldAutoCap(currentInputEditorInfo))
+            refreshSuggestions()
+            return BackspaceCapture(deletedText = selected.toString(), completedWholeWord = true)
+        }
+
+        val before = try {
+            ic.getTextBeforeCursor(2, 0)
+        } catch (_: Exception) {
+            null
+        }
+
+        sendHardwareKey(ic, KeyEvent.KEYCODE_DEL, 0)
+        if (shadowWordBuffer.isNotEmpty()) {
+            shadowWordBuffer.deleteCharAt(shadowWordBuffer.length - 1)
+        }
+        shadowPreviousWord = ""
+        TrackpadController.updateAutoCaps(queryShouldAutoCap(currentInputEditorInfo))
+        refreshSuggestions()
+
+        if (before.isNullOrEmpty()) {
+            return BackspaceCapture(deletedText = null, completedWholeWord = false)
+        }
+        val lastChar = before[before.length - 1]
+        if (Character.isLowSurrogate(lastChar) && before.length >= 2) {
+            return BackspaceCapture(deletedText = before.toString(), completedWholeWord = true)
+        }
+        val deletedStr = lastChar.toString()
+        val isWordEndBoundary = lastChar == '\n' ||
+            (!lastChar.isWhitespace() && (before.length == 1 || before[before.length - 2].isWhitespace()))
+        return BackspaceCapture(deletedText = deletedStr, completedWholeWord = isWordEndBoundary)
+    }
+
     internal fun deletePreviousWord(): String? {
         val ic = currentInputConnection ?: return null
+        lastInternalEditUptimeMs = SystemClock.uptimeMillis()
         justAcceptedSuggestionWithSpace = false
         lastSpaceTapTimeMs = 0L
 
@@ -406,6 +505,7 @@ class KeyssInputMethodService :
     internal fun commitDirectText(text: String) {
         val ic = currentInputConnection ?: return
         if (text.isEmpty()) return
+        lastInternalEditUptimeMs = SystemClock.uptimeMillis()
         justAcceptedSuggestionWithSpace = false
         ic.commitText(text, 1)
         shadowWordBuffer.setLength(0)
@@ -435,6 +535,7 @@ class KeyssInputMethodService :
     }
 
     private fun recordCompletedWordBeforeBoundary() {
+        if (!KeyssSettings.config.value.learnTypedWords) return
         if (!isSuggestionsAllowedForEditor(currentInputEditorInfo)) return
         val ctx = readWordContext()
         if (ctx.currentWord.length >= 2) {
@@ -477,7 +578,9 @@ class KeyssInputMethodService :
     }
 
     internal fun hideForSettings() {
+        mainHandler.removeCallbacksAndMessages(keepAliveToken)
         mainHandler.post {
+            if (isServiceDestroyed) return@post
             try {
                 requestHideSelf(0)
                 super.hideWindow()
@@ -488,6 +591,7 @@ class KeyssInputMethodService :
 
     override fun hideWindow() {
         if (TrackpadController.isSettingsOpen) {
+            mainHandler.removeCallbacksAndMessages(keepAliveToken)
             TrackpadController.setImeVisible(false)
             super.hideWindow()
             return
@@ -496,6 +600,7 @@ class KeyssInputMethodService :
             keepImeWindowAlive(reapplyShift = true)
             return
         }
+        mainHandler.removeCallbacksAndMessages(keepAliveToken)
         forceHideRequested = false
         TrackpadController.setKeyboardLocked(false)
         TrackpadController.setImeVisible(false)
@@ -504,6 +609,7 @@ class KeyssInputMethodService :
 
     override fun onFinishInputView(finishingInput: Boolean) {
         if (TrackpadController.isSettingsOpen) {
+            mainHandler.removeCallbacksAndMessages(keepAliveToken)
             super.onFinishInputView(finishingInput)
             TrackpadController.setImeVisible(false)
             lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
@@ -518,43 +624,54 @@ class KeyssInputMethodService :
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
     }
 
-    internal fun keepImeWindowAlive(reapplyShift: Boolean = false) {
+    private fun showSelfLocked() {
         try {
             showWindow(true)
-            requestShowSelf(InputMethodManager.SHOW_FORCED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                requestShowSelf(0)
+            }
         } catch (_: Exception) {
         }
-        mainHandler.postDelayed({
-            if (TrackpadController.isKeyboardLocked.value && !forceHideRequested) {
-                try {
-                    showWindow(true)
-                    requestShowSelf(InputMethodManager.SHOW_FORCED)
-                } catch (_: Exception) {
-                }
+    }
+
+    internal fun keepImeWindowAlive(reapplyShift: Boolean = false) {
+        if (isServiceDestroyed || TrackpadController.isSettingsOpen) return
+        mainHandler.removeCallbacksAndMessages(keepAliveToken)
+        showSelfLocked()
+        val now = SystemClock.uptimeMillis()
+        mainHandler.postAtTime({
+            if (!isServiceDestroyed &&
+                !TrackpadController.isSettingsOpen &&
+                TrackpadController.isKeyboardLocked.value &&
+                !forceHideRequested
+            ) {
+                showSelfLocked()
             }
-        }, 60L)
+        }, keepAliveToken, now + 60L)
         if (reapplyShift) {
-            mainHandler.postDelayed({
-                if (TrackpadController.isKeyboardLocked.value && !forceHideRequested) {
-                    try {
-                        showWindow(true)
-                        requestShowSelf(InputMethodManager.SHOW_FORCED)
-                    } catch (_: Exception) {
-                    }
+            mainHandler.postAtTime({
+                if (!isServiceDestroyed &&
+                    !TrackpadController.isSettingsOpen &&
+                    TrackpadController.isKeyboardLocked.value &&
+                    !forceHideRequested
+                ) {
+                    showSelfLocked()
                     if (TrackpadController.uiMovedToTop.value) {
                         TrackpadController.reapplyMoveUiToTop()
                     }
                 }
-            }, 200L)
+            }, keepAliveToken, now + 200L)
         }
     }
 
     override fun onDestroy() {
-        super.onDestroy()
+        isServiceDestroyed = true
+        mainHandler.removeCallbacksAndMessages(null)
         try {
             clipboardManager?.removePrimaryClipChangedListener(clipChangedListener)
         } catch (_: Exception) {
         }
+        clipboardManager = null
         if (TrackpadController.imeService === this) {
             TrackpadController.imeService = null
         }
@@ -563,6 +680,7 @@ class KeyssInputMethodService :
         }
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         viewModelStore.clear()
+        super.onDestroy()
     }
 
     internal fun dispatchFromController(action: KeyAction, ctrlActive: Boolean, altActive: Boolean) {
@@ -647,6 +765,7 @@ class KeyssInputMethodService :
 
         when (action) {
             is KeyAction.CommitText -> {
+                lastInternalEditUptimeMs = SystemClock.uptimeMillis()
                 if ((ctrlActive || altActive) && action.text.length == 1) {
                     val keyCode = charToKeyCode(action.text[0])
                     if (keyCode != null) {
@@ -661,8 +780,7 @@ class KeyssInputMethodService :
                 }
 
                 // 1) Smart punctuation after accepting a word suggestion ("keyboard " + "," -> "keyboard, ")
-                val smartPunctSet = setOf(".", ",", "?", "!", ";", ":")
-                if (justAcceptedSuggestionWithSpace && action.text in smartPunctSet) {
+                if (justAcceptedSuggestionWithSpace && action.text in SMART_PUNCT_SET) {
                     justAcceptedSuggestionWithSpace = false
                     lastSpaceTapTimeMs = 0L
                     val before = try {
@@ -746,44 +864,54 @@ class KeyssInputMethodService :
                 refreshSuggestions()
             }
             is KeyAction.EditCommand -> {
+                lastInternalEditUptimeMs = SystemClock.uptimeMillis()
                 justAcceptedSuggestionWithSpace = false
                 lastSpaceTapTimeMs = 0L
                 val ctrlMeta = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
                 val ctrlShiftMeta = ctrlMeta or KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+                fun tryContextMenu(id: Int): Boolean = try {
+                    ic.performContextMenuAction(id)
+                } catch (_: Exception) {
+                    false
+                }
                 when (action.command) {
                     EditCommandType.COPY -> {
-                        if (!ic.performContextMenuAction(android.R.id.copy)) {
+                        if (!tryContextMenu(android.R.id.copy)) {
                             sendHardwareKey(ic, KeyEvent.KEYCODE_C, ctrlMeta)
                         }
                         mainHandler.postDelayed({
-                            ClipboardManagerStore.syncFromSystemClipboard(this, markAsFreshQuickPaste = true)
+                            if (!isServiceDestroyed) {
+                                ClipboardManagerStore.syncFromSystemClipboard(this, markAsFreshQuickPaste = true)
+                            }
                         }, 90L)
                     }
                     EditCommandType.CUT -> {
-                        if (!ic.performContextMenuAction(android.R.id.cut)) {
+                        if (!tryContextMenu(android.R.id.cut)) {
                             sendHardwareKey(ic, KeyEvent.KEYCODE_X, ctrlMeta)
                         }
                         mainHandler.postDelayed({
-                            ClipboardManagerStore.syncFromSystemClipboard(this, markAsFreshQuickPaste = true)
+                            if (!isServiceDestroyed) {
+                                ClipboardManagerStore.syncFromSystemClipboard(this, markAsFreshQuickPaste = true)
+                            }
                         }, 90L)
                     }
                     EditCommandType.PASTE -> {
-                        if (!ic.performContextMenuAction(android.R.id.paste)) {
+                        if (!tryContextMenu(android.R.id.paste)) {
                             sendHardwareKey(ic, KeyEvent.KEYCODE_V, ctrlMeta)
                         }
                     }
                     EditCommandType.SELECT_ALL -> {
-                        if (!ic.performContextMenuAction(android.R.id.selectAll)) {
+                        if (!tryContextMenu(android.R.id.selectAll)) {
                             sendHardwareKey(ic, KeyEvent.KEYCODE_A, ctrlMeta)
                         }
                     }
                     EditCommandType.UNDO -> {
-                        if (!ic.performContextMenuAction(android.R.id.undo)) {
+                        if (!tryContextMenu(android.R.id.undo)) {
                             sendHardwareKey(ic, KeyEvent.KEYCODE_Z, ctrlMeta)
                         }
                     }
                     EditCommandType.REDO -> {
-                        if (!ic.performContextMenuAction(android.R.id.redo)) {
+                        if (!tryContextMenu(android.R.id.redo)) {
                             sendHardwareKey(ic, KeyEvent.KEYCODE_Z, ctrlShiftMeta)
                         }
                     }
@@ -793,10 +921,19 @@ class KeyssInputMethodService :
                 refreshSuggestions()
             }
             is KeyAction.Backspace -> {
+                lastInternalEditUptimeMs = SystemClock.uptimeMillis()
                 justAcceptedSuggestionWithSpace = false
                 lastSpaceTapTimeMs = 0L
-                val selected = ic.getSelectedText(0)
-                if (!selected.isNullOrEmpty() && metaState == 0) {
+                val selected = if (metaState == 0) {
+                    try {
+                        ic.getSelectedText(0)
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else {
+                    null
+                }
+                if (!selected.isNullOrEmpty()) {
                     ic.commitText("", 1)
                     shadowWordBuffer.setLength(0)
                 } else {
@@ -810,6 +947,7 @@ class KeyssInputMethodService :
                 refreshSuggestions()
             }
             is KeyAction.Enter -> {
+                lastInternalEditUptimeMs = SystemClock.uptimeMillis()
                 recordCompletedWordBeforeBoundary()
                 justAcceptedSuggestionWithSpace = false
                 lastSpaceTapTimeMs = 0L
@@ -829,6 +967,7 @@ class KeyssInputMethodService :
                 refreshSuggestions()
             }
             is KeyAction.SendKeyEvent -> {
+                lastInternalEditUptimeMs = SystemClock.uptimeMillis()
                 justAcceptedSuggestionWithSpace = false
                 lastSpaceTapTimeMs = 0L
                 val now = SystemClock.uptimeMillis()
@@ -874,8 +1013,8 @@ class KeyssInputMethodService :
                 sendModifierKeyTap(ic, KeyEvent.KEYCODE_ALT_LEFT, metaState)
             }
             is KeyAction.ChooseInputMethod -> {
-                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                imm.showInputMethodPicker()
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showInputMethodPicker()
             }
             is KeyAction.HideKeyboard -> {
                 forceHideRequested = true
@@ -915,9 +1054,10 @@ class KeyssInputMethodService :
     }
 
     private fun charToKeyCode(ch: Char): Int? {
-        return when (ch.lowercaseChar()) {
-            in 'a'..'z' -> KeyEvent.KEYCODE_A + (ch.lowercaseChar() - 'a')
-            in '0'..'9' -> KeyEvent.KEYCODE_0 + (ch - '0')
+        val lower = if (ch in 'A'..'Z') (ch.code + 32).toChar() else ch
+        return when (lower) {
+            in 'a'..'z' -> KeyEvent.KEYCODE_A + (lower - 'a')
+            in '0'..'9' -> KeyEvent.KEYCODE_0 + (lower - '0')
             ' ' -> KeyEvent.KEYCODE_SPACE
             '-' -> KeyEvent.KEYCODE_MINUS
             '=' -> KeyEvent.KEYCODE_EQUALS

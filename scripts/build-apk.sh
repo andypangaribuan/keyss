@@ -77,12 +77,14 @@ if [[ "$INSTALL_APK" == true ]]; then
   ADB_BIN=""
   if command -v adb >/dev/null 2>&1; then
     ADB_BIN="$(command -v adb)"
-  elif [[ -f "$ROOT_DIR/local.properties" ]]; then
-    SDK_DIR="$(grep -E '^sdk\.dir=' "$ROOT_DIR/local.properties" | head -n 1 | cut -d'=' -f2-)"
+  fi
+  if [[ -z "$ADB_BIN" && -f "$ROOT_DIR/local.properties" ]]; then
+    SDK_DIR="$(grep -E '^sdk\.dir=' "$ROOT_DIR/local.properties" | head -n 1 | cut -d'=' -f2- | sed 's/\\//g')"
     if [[ -n "$SDK_DIR" && -x "$SDK_DIR/platform-tools/adb" ]]; then
       ADB_BIN="$SDK_DIR/platform-tools/adb"
     fi
-  elif [[ -x "$HOME/Library/Android/sdk/platform-tools/adb" ]]; then
+  fi
+  if [[ -z "$ADB_BIN" && -x "$HOME/Library/Android/sdk/platform-tools/adb" ]]; then
     ADB_BIN="$HOME/Library/Android/sdk/platform-tools/adb"
   fi
 

@@ -21,18 +21,6 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.EditorInfo
-import androidx.compose.ui.platform.ComposeView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.LifecycleRegistry
-import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.ViewModelStoreOwner
-import androidx.lifecycle.setViewTreeLifecycleOwner
-import androidx.lifecycle.setViewTreeViewModelStoreOwner
-import androidx.savedstate.SavedStateRegistry
-import androidx.savedstate.SavedStateRegistryController
-import androidx.savedstate.SavedStateRegistryOwner
-import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.abs
@@ -80,6 +68,8 @@ object TrackpadController {
 
     @Volatile
     private var _isImeVisible: Boolean = true
+    val isImeVisible: Boolean
+        get() = _isImeVisible
 
     fun setImeVisible(visible: Boolean) {
         _isImeVisible = visible
@@ -141,6 +131,10 @@ object TrackpadController {
         imeService?.acceptSuggestion(word)
     }
 
+    internal fun backspaceOneAndCapture(): KeyssInputMethodService.BackspaceCapture? {
+        return imeService?.backspaceOneAndCapture()
+    }
+
     fun deletePreviousWord(): String? {
         return imeService?.deletePreviousWord()
     }
@@ -154,6 +148,7 @@ object TrackpadController {
     }
 
     fun setMode(newMode: KeyboardMode) {
+        val prevMode = _mode.value
         if (newMode != KeyboardMode.TRACKPAD && newMode != KeyboardMode.SYMBOLS_2 && _isTrackpadShiftActive.value) {
             _isTrackpadShiftActive.value = false
             service?.setShiftIndicator(false)
@@ -163,6 +158,9 @@ object TrackpadController {
         }
         _mode.value = newMode
         updateCursorAndOverlayState()
+        if (newMode == KeyboardMode.LETTERS && prevMode != KeyboardMode.LETTERS) {
+            imeService?.refreshEditorUiState()
+        }
     }
 
     fun setMinimized(minimized: Boolean) {
@@ -228,7 +226,7 @@ object TrackpadController {
         if (action is KeyAction.HideKeyboard) {
             setKeyboardLocked(false)
             setMinimized(false)
-            _mode.value = KeyboardMode.LETTERS
+            setMode(KeyboardMode.LETTERS)
             hideCursor()
         }
         imeService?.dispatchFromController(action, ctrlActive, altActive)
@@ -285,34 +283,29 @@ object TrackpadController {
     fun endDrag() {
         service?.endDrag()
     }
+
+    fun cancelActiveGestures() {
+        service?.cancelActiveGestures()
+    }
 }
 
-class KeyssAccessibilityService :
-    AccessibilityService(),
-    LifecycleOwner,
-    ViewModelStoreOwner,
-    SavedStateRegistryOwner {
-
-    private val lifecycleRegistry = LifecycleRegistry(this)
-    override val viewModelStore = ViewModelStore()
-    private val savedStateRegistryController = SavedStateRegistryController.create(this)
-
-    override val lifecycle: Lifecycle
-        get() = lifecycleRegistry
-
-    override val savedStateRegistry: SavedStateRegistry
-        get() = savedStateRegistryController.savedStateRegistry
+class KeyssAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var windowManager: WindowManager? = null
+    private var displayManager: DisplayManager? = null
+    private val reusableMetrics = DisplayMetrics()
+
+    @Volatile
+    private var isUnbound = false
 
     private var cursorView: CursorOverlayView? = null
     private var isCursorAttached = false
 
-    private var lockedKeyboardView: ComposeView? = null
-    private var isLockedKeyboardAttached = false
-
+    @Volatile
     private var cursorX = 500f
+
+    @Volatile
     private var cursorY = 600f
     private var screenWidth = 1080
     private var screenHeight = 2400
@@ -327,11 +320,10 @@ class KeyssAccessibilityService :
     private var pendingScrollDy = 0f
     private var lastVelocityX = 0f
     private var lastVelocityY = 0f
+    private var consecutiveScrollCancels = 0
 
     // One-finger hold + second-finger move (Click-and-Drag) state
     private var isDraggingGesture = false
-    private var isDispatchingDrag = false
-    private var activeDragStroke: GestureDescription.StrokeDescription? = null
     private var dragTouchX = 0f
     private var dragTouchY = 0f
 
@@ -347,37 +339,54 @@ class KeyssAccessibilityService :
     private var lastTapY = 0f
     private var consecutiveTapCount = 0
 
+    private inline fun runOnMain(crossinline block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post { block() }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        isUnbound = false
         KeyssSettings.init(this)
-        savedStateRegistryController.performRestore(null)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        isUnbound = false
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         updateScreenBounds()
         cursorX = screenWidth / 2f
         cursorY = screenHeight / 3f
         TrackpadController.onServiceBound(this)
     }
 
-    override fun onUnbind(intent: android.content.Intent?): Boolean {
-        updateLockedKeyboardOverlay(false)
-        hideCursorOverlay()
-        TrackpadController.onServiceBound(null)
+    private fun cleanupOnTeardown() {
+        isUnbound = true
+        mainHandler.removeCallbacksAndMessages(null)
+        isScrollingGesture = false
+        isDispatchingScroll = false
+        activeScrollStroke = null
+        consecutiveScrollCancels = 0
+        isDraggingGesture = false
+        hasActiveShiftSelection = false
+        consecutiveTapCount = 0
+        hideCursorOverlayImmediate()
+        if (TrackpadController.service === this) {
+            TrackpadController.onServiceBound(null)
+        }
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        cleanupOnTeardown()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        updateLockedKeyboardOverlay(false)
-        hideCursorOverlay()
-        TrackpadController.onServiceBound(null)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
-        viewModelStore.clear()
+        cleanupOnTeardown()
         super.onDestroy()
     }
 
@@ -391,11 +400,22 @@ class KeyssAccessibilityService :
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        mainHandler.post {
+        runOnMain {
+            if (isUnbound) return@runOnMain
             updateScreenBounds()
             cursorX = cursorX.coerceIn(2f, (screenWidth - 2).toFloat())
             cursorY = cursorY.coerceIn(2f, (screenHeight - 2).toFloat())
             cursorView?.updatePosition(cursorX, cursorY)
+        }
+    }
+
+    private fun syncBoundsFromCursorViewIfNeeded() {
+        val v = cursorView
+        if (v != null && v.width > 0 && v.height > 0) {
+            if (v.width != screenWidth || v.height != screenHeight) {
+                screenWidth = v.width
+                screenHeight = v.height
+            }
         }
     }
 
@@ -406,15 +426,13 @@ class KeyssAccessibilityService :
             screenHeight = v.height
             return
         }
-        val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-        val defaultDisplay = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+        val defaultDisplay = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
         if (defaultDisplay != null) {
-            val metrics = DisplayMetrics()
             @Suppress("DEPRECATION")
-            defaultDisplay.getRealMetrics(metrics)
-            if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
-                screenWidth = metrics.widthPixels
-                screenHeight = metrics.heightPixels
+            defaultDisplay.getRealMetrics(reusableMetrics)
+            if (reusableMetrics.widthPixels > 0 && reusableMetrics.heightPixels > 0) {
+                screenWidth = reusableMetrics.widthPixels
+                screenHeight = reusableMetrics.heightPixels
                 return
             }
         }
@@ -430,68 +448,11 @@ class KeyssAccessibilityService :
         }
     }
 
-    fun updateLockedKeyboardOverlay(locked: Boolean) {
-        mainHandler.post {
-            val wm = windowManager ?: return@post
-            if (locked) {
-                if (isLockedKeyboardAttached && lockedKeyboardView != null) {
-                    lockedKeyboardView?.visibility = View.VISIBLE
-                    return@post
-                }
-
-                val composeView = ComposeView(this).apply {
-                    setViewTreeLifecycleOwner(this@KeyssAccessibilityService)
-                    setViewTreeViewModelStoreOwner(this@KeyssAccessibilityService)
-                    setViewTreeSavedStateRegistryOwner(this@KeyssAccessibilityService)
-                    setContent {
-                        SamsungKeyboardScreen(
-                            onKeyAction = { action, ctrlActive, altActive ->
-                                TrackpadController.dispatchKeyAction(action, ctrlActive, altActive)
-                            }
-                        )
-                    }
-                }
-
-                val params = WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.WRAP_CONTENT,
-                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                    PixelFormat.TRANSLUCENT
-                ).apply {
-                    gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                }
-
-                try {
-                    wm.addView(composeView, params)
-                    lockedKeyboardView = composeView
-                    isLockedKeyboardAttached = true
-                    // Ensure cursor overlay stays above the locked keyboard overlay in Z-order
-                    if (isCursorAttached) {
-                        hideCursorOverlayImmediate()
-                        showCursorOverlayImmediate()
-                    }
-                } catch (_: Exception) {
-                }
-            } else {
-                val view = lockedKeyboardView
-                if (isLockedKeyboardAttached && view != null) {
-                    try {
-                        wm.removeView(view)
-                    } catch (_: Exception) {
-                    }
-                }
-                lockedKeyboardView = null
-                isLockedKeyboardAttached = false
-            }
-        }
-    }
-
     fun showCursorOverlay() {
-        mainHandler.post {
-            showCursorOverlayImmediate()
+        runOnMain {
+            if (!isUnbound) {
+                showCursorOverlayImmediate()
+            }
         }
     }
 
@@ -526,9 +487,12 @@ class KeyssAccessibilityService :
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
 
@@ -541,12 +505,15 @@ class KeyssAccessibilityService :
     }
 
     fun hideCursorOverlay() {
-        mainHandler.post {
+        runOnMain {
             hideCursorOverlayImmediate()
         }
     }
 
     private fun hideCursorOverlayImmediate() {
+        isDraggingGesture = false
+        isScrollingGesture = false
+        activeScrollStroke = null
         val wm = windowManager
         val view = cursorView
         if (isCursorAttached && wm != null && view != null) {
@@ -562,8 +529,8 @@ class KeyssAccessibilityService :
     fun getCursorPosition(): Pair<Float, Float> = cursorX to cursorY
 
     fun setCursorPosition(x: Float, y: Float) {
-        mainHandler.post {
-            updateScreenBounds()
+        runOnMain {
+            syncBoundsFromCursorViewIfNeeded()
             cursorX = x.coerceIn(2f, (screenWidth - 2).toFloat())
             cursorY = y.coerceIn(2f, (screenHeight - 2).toFloat())
             cursorView?.updatePosition(cursorX, cursorY)
@@ -571,8 +538,8 @@ class KeyssAccessibilityService :
     }
 
     fun moveCursorBy(dx: Float, dy: Float) {
-        mainHandler.post {
-            updateScreenBounds()
+        runOnMain {
+            syncBoundsFromCursorViewIfNeeded()
             val speed = hypot(dx, dy)
             // Laptop-like pointer acceleration curve scaled by user cursor speed setting
             val speedScale = KeyssSettings.config.value.trackpadCursorSpeed
@@ -584,8 +551,9 @@ class KeyssAccessibilityService :
     }
 
     fun scrollBy(dx: Float, dy: Float) {
-        mainHandler.post {
-            updateScreenBounds()
+        runOnMain {
+            if (isUnbound) return@runOnMain
+            syncBoundsFromCursorViewIfNeeded()
             val scrollGain = 2.2f * KeyssSettings.config.value.trackpadScrollSpeed
             val scaledDx = dx * scrollGain
             val scaledDy = dy * scrollGain
@@ -594,6 +562,7 @@ class KeyssAccessibilityService :
             lastVelocityX = scaledDx
             lastVelocityY = scaledDy
             isScrollingGesture = true
+            consecutiveScrollCancels = 0
 
             if (!isDispatchingScroll) {
                 pumpScrollStroke()
@@ -602,7 +571,7 @@ class KeyssAccessibilityService :
     }
 
     fun endScroll() {
-        mainHandler.post {
+        runOnMain {
             isScrollingGesture = false
             if (!isDispatchingScroll && activeScrollStroke == null) {
                 pendingScrollDx = 0f
@@ -610,6 +579,18 @@ class KeyssAccessibilityService :
                 lastVelocityX = 0f
                 lastVelocityY = 0f
             }
+        }
+    }
+
+    fun cancelActiveGestures() {
+        runOnMain {
+            isDraggingGesture = false
+            cursorView?.stopSelectionPreview()
+            isScrollingGesture = false
+            pendingScrollDx = 0f
+            pendingScrollDy = 0f
+            lastVelocityX = 0f
+            lastVelocityY = 0f
         }
     }
 
@@ -689,15 +670,23 @@ class KeyssAccessibilityService :
             object : GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
                     super.onCompleted(gestureDescription)
-                    pumpScrollStroke()
+                    consecutiveScrollCancels = 0
+                    if (!isUnbound) {
+                        pumpScrollStroke()
+                    }
                 }
 
                 override fun onCancelled(gestureDescription: GestureDescription?) {
                     super.onCancelled(gestureDescription)
                     activeScrollStroke = null
                     isDispatchingScroll = false
-                    if (isScrollingGesture) {
-                        pumpScrollStroke()
+                    consecutiveScrollCancels++
+                    if (!isUnbound && isScrollingGesture && consecutiveScrollCancels < 6) {
+                        mainHandler.postDelayed({
+                            if (!isUnbound && isScrollingGesture && !isDispatchingScroll) {
+                                pumpScrollStroke()
+                            }
+                        }, 16L)
                     }
                 }
             },
@@ -711,7 +700,8 @@ class KeyssAccessibilityService :
     }
 
     fun startDrag(startX: Float, startY: Float) {
-        mainHandler.post {
+        runOnMain {
+            if (isUnbound) return@runOnMain
             updateScreenBounds()
             val minX = 2f
             val maxX = (screenWidth - 2).coerceAtLeast(10).toFloat()
@@ -728,8 +718,8 @@ class KeyssAccessibilityService :
     }
 
     fun dragBy(dx: Float, dy: Float) {
-        mainHandler.post {
-            updateScreenBounds()
+        runOnMain {
+            syncBoundsFromCursorViewIfNeeded()
             val speed = hypot(dx, dy)
             val speedScale = KeyssSettings.config.value.trackpadCursorSpeed
             val gain = (1.35f + min(speed * 0.045f, 1.65f)) * speedScale
@@ -739,16 +729,9 @@ class KeyssAccessibilityService :
         }
     }
 
-    fun cancelDragPreview() {
-        mainHandler.post {
-            isDraggingGesture = false
-            cursorView?.stopSelectionPreview()
-        }
-    }
-
     fun endDrag() {
-        mainHandler.post {
-            if (!isDraggingGesture) return@post
+        runOnMain {
+            if (!isDraggingGesture || isUnbound) return@runOnMain
             isDraggingGesture = false
             cursorView?.stopSelectionPreview()
 
@@ -757,18 +740,20 @@ class KeyssAccessibilityService :
             val endX = cursorX
             val endY = cursorY
             val dist = hypot(endX - startX, endY - startY)
-            if (dist < 6f) return@post
+            if (dist < 6f) return@runOnMain
 
             // Dispatch after fingers lift so Android's MotionEventInjector does not cancel the tap:
             // 1) Tap at (startX, startY) to focus the editor/input and place the caret at the selection start
             // 2) Send Shift + Arrow keys over InputConnection to select from (startX, startY) to (endX, endY)
             mainHandler.postDelayed({
+                if (isUnbound) return@postDelayed
                 dispatchTapAt(
                     x = startX,
                     y = startY,
                     retriesLeft = 2,
                     onComplete = {
                         mainHandler.postDelayed({
+                            if (isUnbound) return@postDelayed
                             TrackpadController.imeService?.performTextSelectionByDelta(
                                 dxPx = endX - startX,
                                 dyPx = endY - startY
@@ -787,7 +772,7 @@ class KeyssAccessibilityService :
     }
 
     fun onShiftActivated() {
-        mainHandler.post {
+        runOnMain {
             if (!hasLastCaret) {
                 lastCaretX = cursorX
                 lastCaretY = cursorY
@@ -797,6 +782,7 @@ class KeyssAccessibilityService :
 
     fun performShiftClick() {
         mainHandler.postDelayed({
+            if (isUnbound) return@postDelayed
             val targetX = cursorX
             val targetY = cursorY
             val startX = lastCaretX
@@ -822,6 +808,7 @@ class KeyssAccessibilityService :
                     retriesLeft = 2,
                     onComplete = {
                         mainHandler.postDelayed({
+                            if (isUnbound) return@postDelayed
                             hasLastCaret = true
                             hasActiveShiftSelection = true
                             TrackpadController.imeService?.performTextSelectionByDelta(
@@ -839,67 +826,77 @@ class KeyssAccessibilityService :
     }
 
     fun setShiftIndicator(active: Boolean) {
-        mainHandler.post {
+        runOnMain {
+            if (!active) {
+                hasActiveShiftSelection = false
+            }
             cursorView?.setShiftActive(active)
         }
     }
 
     fun refreshCursorAppearance() {
-        mainHandler.post {
+        runOnMain {
             cursorView?.invalidate()
         }
     }
 
     fun performSingleClick() {
-        val now = System.currentTimeMillis()
-        val isMultiTap = (now - lastTapTimeMs <= 380L) &&
-            hypot(cursorX - lastTapX, cursorY - lastTapY) <= 42f
-        val tapX: Float
-        val tapY: Float
-        if (isMultiTap) {
-            consecutiveTapCount++
-            // Lock exact coordinates so rapid double-click / triple-click hits the identical point
-            tapX = lastTapX
-            tapY = lastTapY
-        } else {
-            consecutiveTapCount = 1
-            tapX = cursorX
-            tapY = cursorY
-            lastTapX = tapX
-            lastTapY = tapY
-        }
-        lastTapTimeMs = now
-        val isDoubleOrMore = consecutiveTapCount >= 2
-        val postDelayMs = if (isDoubleOrMore) 10L else 28L
-        val strokeDurationMs = if (isDoubleOrMore) 26L else 40L
+        runOnMain {
+            if (isUnbound) return@runOnMain
+            val now = System.currentTimeMillis()
+            val isMultiTap = (now - lastTapTimeMs <= 380L) &&
+                hypot(cursorX - lastTapX, cursorY - lastTapY) <= 42f
+            val tapX: Float
+            val tapY: Float
+            if (isMultiTap) {
+                consecutiveTapCount++
+                // Lock exact coordinates so rapid double-click / triple-click hits the identical point
+                tapX = lastTapX
+                tapY = lastTapY
+            } else {
+                consecutiveTapCount = 1
+                tapX = cursorX
+                tapY = cursorY
+                lastTapX = tapX
+                lastTapY = tapY
+            }
+            lastTapTimeMs = now
+            val isDoubleOrMore = consecutiveTapCount >= 2
+            val postDelayMs = if (isDoubleOrMore) 10L else 28L
+            val strokeDurationMs = if (isDoubleOrMore) 26L else 40L
 
-        mainHandler.postDelayed({
-            lastCaretX = tapX
-            lastCaretY = tapY
-            hasLastCaret = true
-            hasActiveShiftSelection = false
-            cursorView?.animateClick(isDouble = isDoubleOrMore)
-            dispatchTapAt(
-                x = tapX,
-                y = tapY,
-                retriesLeft = 2,
-                durationMs = strokeDurationMs,
-                onComplete = {
-                    if (TrackpadController.isKeyboardLocked.value) {
-                        TrackpadController.imeService?.keepImeWindowAlive(reapplyShift = false)
+            mainHandler.postDelayed({
+                if (isUnbound) return@postDelayed
+                lastCaretX = tapX
+                lastCaretY = tapY
+                hasLastCaret = true
+                hasActiveShiftSelection = false
+                cursorView?.animateClick(isDouble = isDoubleOrMore)
+                dispatchTapAt(
+                    x = tapX,
+                    y = tapY,
+                    retriesLeft = 2,
+                    durationMs = strokeDurationMs,
+                    onComplete = {
+                        if (TrackpadController.isKeyboardLocked.value) {
+                            TrackpadController.imeService?.keepImeWindowAlive(reapplyShift = false)
+                        }
                     }
-                }
-            )
-        }, postDelayMs)
+                )
+            }, postDelayMs)
+        }
     }
 
     fun moveUiToTop(moveUp: Boolean) {
         mainHandler.postDelayed({
-            dispatchMoveUiToTop(moveUp = moveUp, retriesLeft = 2)
+            if (!isUnbound) {
+                dispatchMoveUiToTop(moveUp = moveUp, retriesLeft = 2)
+            }
         }, 35L)
     }
 
     private fun dispatchMoveUiToTop(moveUp: Boolean, retriesLeft: Int) {
+        if (isUnbound) return
         updateScreenBounds()
         // Always swipe along the right-hand non-scrollable sidebar area (38px from right edge)
         // so it never gets captured by the scrollable Monaco SQL editor or Table Data rows in the center.
@@ -957,6 +954,7 @@ class KeyssAccessibilityService :
 
     fun performRightClick() {
         mainHandler.postDelayed({
+            if (isUnbound) return@postDelayed
             val x = cursorX
             val y = cursorY
             cursorView?.animateClick(isDouble = true)
@@ -965,6 +963,7 @@ class KeyssAccessibilityService :
     }
 
     private fun dispatchRightClickAt(x: Float, y: Float, retriesLeft: Int) {
+        if (isUnbound) return
         updateScreenBounds()
         val safeX = x.coerceIn(1f, (screenWidth - 1).toFloat())
         val safeY = y.coerceIn(1f, (screenHeight - 1).toFloat())
@@ -1016,6 +1015,7 @@ class KeyssAccessibilityService :
         durationMs: Long = 45L,
         onComplete: (() -> Unit)?
     ) {
+        if (isUnbound) return
         updateScreenBounds()
         val safeX = x.coerceIn(1f, (screenWidth - 1).toFloat())
         val safeY = y.coerceIn(1f, (screenHeight - 1).toFloat())
@@ -1123,8 +1123,18 @@ private class CursorOverlayView(context: Context) : View(context) {
         color = Color.parseColor("#5E8BFF")
     }
 
+    private val shiftStrokeColor = Color.parseColor("#7CA2FF")
     private val cursorPath = Path()
     private val shiftArrowPath = Path()
+    private val clearClickRingRunnable = Runnable {
+        clickRingRadius = 0f
+        invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(clearClickRingRunnable)
+        super.onDetachedFromWindow()
+    }
 
     fun updatePosition(x: Float, y: Float) {
         globalX = x
@@ -1154,13 +1164,11 @@ private class CursorOverlayView(context: Context) : View(context) {
     }
 
     fun animateClick(isDouble: Boolean) {
+        removeCallbacks(clearClickRingRunnable)
         isDoubleClickAnim = isDouble
         clickRingRadius = 14f * density
         invalidate()
-        postDelayed({
-            clickRingRadius = 0f
-            invalidate()
-        }, if (isDouble) 220L else 130L)
+        postDelayed(clearClickRingRunnable, if (isDouble) 220L else 130L)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -1228,7 +1236,7 @@ private class CursorOverlayView(context: Context) : View(context) {
         cursorPath.lineTo(localX + 15.0f * s, localY + 14.8f * s)
         cursorPath.close()
 
-        strokePaint.color = if (isShiftActive) Color.parseColor("#7CA2FF") else Color.WHITE
+        strokePaint.color = if (isShiftActive) shiftStrokeColor else Color.WHITE
         canvas.drawPath(cursorPath, fillPaint)
         canvas.drawPath(cursorPath, strokePaint)
 

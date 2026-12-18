@@ -44,9 +44,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -65,6 +63,12 @@ import kotlinx.coroutines.launch
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+private val Shape7dp = RoundedCornerShape(7.dp)
+private val Shape8dp = RoundedCornerShape(8.dp)
+private val Shape9dp = RoundedCornerShape(9.dp)
+private val Shape10dp = RoundedCornerShape(10.dp)
+private val Shape12dp = RoundedCornerShape(12.dp)
 
 internal data class PunctuationPopupState(
     val chars: List<String>,
@@ -177,12 +181,12 @@ internal fun TopUtilityAndSuggestionBar(
                         modifier = Modifier
                             .weight(1f)
                             .padding(vertical = 4.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(Shape10dp)
                             .background(colors.accentKeyBackground.copy(alpha = 0.22f))
                             .border(
                                 width = 1.dp,
                                 color = colors.accentKeyBackground.copy(alpha = 0.7f),
-                                shape = RoundedCornerShape(10.dp)
+                                shape = Shape10dp
                             )
                             .clickable { onQuickPaste(quickPasteText) }
                             .padding(horizontal = 10.dp),
@@ -301,9 +305,9 @@ private fun ArmedModifierPill(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(7.dp))
+            .clip(Shape7dp)
             .background(colors.activeModifierBackground)
-            .border(1.dp, Color.White.copy(alpha = 0.6f), RoundedCornerShape(7.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.6f), Shape7dp)
             .clickable { onDismiss() }
             .padding(horizontal = 7.dp, vertical = 3.dp),
         contentAlignment = Alignment.Center
@@ -342,15 +346,18 @@ private fun UtilityTextChip(
         modifier = modifier
             .fillMaxHeight()
             .padding(horizontal = 2.dp, vertical = 5.dp)
-            .clip(RoundedCornerShape(7.dp))
+            .clip(Shape7dp)
             .background(if (isPressed) colors.functionalKeyPressed else Color.Transparent)
-            .pointerInput(label) {
+            .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
                     isPressed = true
-                    val up = waitForUpOrCancellation()
-                    isPressed = false
+                    val up = try {
+                        waitForUpOrCancellation()
+                    } finally {
+                        isPressed = false
+                    }
                     if (up != null) {
                         up.consume()
                         currentOnClick()
@@ -388,15 +395,18 @@ private fun UtilityIconButton(
         modifier = Modifier
             .size(34.dp)
             .padding(3.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(Shape8dp)
             .background(bg)
-            .pointerInput(active) {
+            .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
                     isPressed = true
-                    val up = waitForUpOrCancellation()
-                    isPressed = false
+                    val up = try {
+                        waitForUpOrCancellation()
+                    } finally {
+                        isPressed = false
+                    }
                     if (up != null) {
                         up.consume()
                         currentOnClick()
@@ -417,35 +427,34 @@ private fun SuggestionSlotView(
     modifier: Modifier = Modifier,
     onSelect: (String) -> Unit
 ) {
+    val currentWord by rememberUpdatedState(word)
     val currentOnSelect by rememberUpdatedState(onSelect)
     var isPressed by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
             .padding(horizontal = 3.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(Shape8dp)
             .background(
                 if (isPressed && word != null) colors.functionalKeyPressed else Color.Transparent
             )
-            .then(
-                if (word != null) {
-                    Modifier.pointerInput(word) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            down.consume()
-                            isPressed = true
-                            val up = waitForUpOrCancellation()
-                            isPressed = false
-                            if (up != null) {
-                                up.consume()
-                                currentOnSelect(word)
-                            }
-                        }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val tappedWord = currentWord ?: return@awaitEachGesture
+                    down.consume()
+                    isPressed = true
+                    val up = try {
+                        waitForUpOrCancellation()
+                    } finally {
+                        isPressed = false
                     }
-                } else {
-                    Modifier
+                    if (up != null) {
+                        up.consume()
+                        currentOnSelect(tappedWord)
+                    }
                 }
-            ),
+            },
         contentAlignment = Alignment.Center
     ) {
         if (word != null) {
@@ -486,17 +495,16 @@ internal fun PunctuationPopupOverlay(
 
     val stripWidthDp = with(density) { stripWidthPx.toDp() }
     val stripHeightDp = with(density) { stripHeightPx.toDp() }
-    val shape = RoundedCornerShape(12.dp)
 
     Row(
         modifier = Modifier
             .offset { IntOffset(leftPx.roundToInt(), topPx.roundToInt()) }
             .width(stripWidthDp)
             .height(stripHeightDp)
-            .shadow(elevation = 10.dp, shape = shape, clip = false)
-            .clip(shape)
+            .shadow(elevation = 10.dp, shape = Shape12dp, clip = false)
+            .clip(Shape12dp)
             .background(colors.popupBackground)
-            .border(1.dp, colors.popupBorder, shape)
+            .border(1.dp, colors.popupBorder, Shape12dp)
             .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -506,7 +514,7 @@ internal fun PunctuationPopupOverlay(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(Shape8dp)
                     .background(if (selected) colors.accentKeyBackground else Color.Transparent),
                 contentAlignment = Alignment.Center
             ) {
@@ -560,7 +568,6 @@ internal fun SwipeDeleteBadgeOverlay(
         .coerceIn(marginPx, (containerWidthPx - badgeWidthPx - marginPx).coerceAtLeast(marginPx))
     val topPx = (gridTopOffsetPx + anchorRect.top - badgeHeightPx - with(density) { 6.dp.toPx() })
         .coerceAtLeast(marginPx)
-    val shape = RoundedCornerShape(10.dp)
     val text = if (deletedWordCount == 1) "⌫ 1 word" else "⌫ $deletedWordCount words"
 
     Box(
@@ -568,10 +575,10 @@ internal fun SwipeDeleteBadgeOverlay(
             .offset { IntOffset(leftPx.roundToInt(), topPx.roundToInt()) }
             .width(104.dp)
             .height(34.dp)
-            .shadow(elevation = 6.dp, shape = shape, clip = false)
-            .clip(shape)
+            .shadow(elevation = 6.dp, shape = Shape10dp, clip = false)
+            .clip(Shape10dp)
             .background(colors.accentKeyBackground)
-            .border(1.dp, Color.White.copy(alpha = 0.4f), shape),
+            .border(1.dp, Color.White.copy(alpha = 0.4f), Shape10dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -700,11 +707,11 @@ internal fun EmojiPanelView(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                items(activeEmojis) { emoji ->
+                items(activeEmojis, key = { it }) { emoji ->
                     Box(
                         modifier = Modifier
                             .height(42.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(Shape8dp)
                             .clickable { onEmojiSelected(emoji) },
                         contentAlignment = Alignment.Center
                     ) {
@@ -795,9 +802,12 @@ internal fun EmojiPanelView(
                                     delay(55L)
                                 }
                             }
-                            waitForUpOrCancellation()
-                            repeatJob.cancel()
-                            bsPressed = false
+                            try {
+                                waitForUpOrCancellation()
+                            } finally {
+                                repeatJob.cancel()
+                                bsPressed = false
+                            }
                         }
                     },
                 contentAlignment = Alignment.Center
@@ -929,15 +939,14 @@ private fun ClipboardItemCard(
     onTogglePin: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val shape = RoundedCornerShape(9.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
+            .clip(Shape9dp)
             .background(colors.standardKeyBackground)
             .then(
                 if (entry.isPinned) {
-                    Modifier.border(1.dp, colors.accentKeyBackground.copy(alpha = 0.75f), shape)
+                    Modifier.border(1.dp, colors.accentKeyBackground.copy(alpha = 0.75f), Shape9dp)
                 } else {
                     Modifier
                 }

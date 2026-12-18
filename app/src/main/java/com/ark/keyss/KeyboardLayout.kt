@@ -2,6 +2,7 @@ package com.ark.keyss
 
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
+import java.util.Locale
 
 enum class KeyboardMode {
     LETTERS,
@@ -126,7 +127,7 @@ object SamsungLayouts {
     ): List<List<KeySpec>> {
         val isUpper = shiftState != ShiftState.OFF
         fun c(ch: String, sub: String? = null): KeySpec {
-            val out = if (isUpper) ch.uppercase() else ch.lowercase()
+            val out = if (isUpper) ch.uppercase(Locale.ROOT) else ch.lowercase(Locale.ROOT)
             return KeySpec(
                 label = out,
                 action = KeyAction.CommitText(out),
