@@ -43,23 +43,26 @@ Activated by **long-pressing Spacebar** from any keyboard page (powered by `Keys
 | **Mid-Left** | Shift (`⇧`) | Toggle sticky `Shift + Click` text selection (shows a blue `⇧` badge on the cursor until toggled OFF) |
 | **Mid-Right** | Lock (`🔒`) | Lock / Unlock keyboard open so apps cannot dismiss the trackpad |
 | **Bottom-Left** | Dot | Toggle **Move UI to Top** ON/OFF (lights up blue when active) |
+| **Bottom-Center** | Quick Dock | 1-tap `Copy`, `Paste`, `Undo`, `Esc`, and `↵` (Enter) strip (toggleable) |
 | **Bottom-Right** | Dot | Minimize keyboard into a thin bottom bar (tap bar to restore) |
 
 #### Touch Panel Gestures
 | Gesture | Action |
 | :--- | :--- |
-| **1-Finger Move** | Move on-screen cursor pointer |
+| **1-Finger Move** | Move on-screen cursor pointer (Precision Fine-Aim smooths slow micro-moves) |
 | **1-Finger Tap** | Left click (or `Shift + Click` selection when Shift is ON) |
 | **Double / Triple Tap** | Double-click (select word) / Triple-click (select line) |
 | **2-Finger Tap** | Right click (context menu) |
-| **2-Finger Drag** | Scroll vertically or horizontally |
+| **2-Finger Drag** | Scroll vertically or horizontally (Natural or Classic scroll direction) |
+| **3-Finger Tap** | Middle-click paste (clicks at cursor and pastes clipboard) |
+| **3-Finger Swipe → / ←** | Navigate **Back** (swipe right) or **Forward** (swipe left) |
 | **1-Finger Hold + 2nd Move** | MacBook-style drag to select text with live blue preview box |
 
 ### Live Configuration Page
 Accessible from the launcher app, Android Keyboard Settings, or the **Top-Center Gear (`⚙`)** button on the Touch Panel. All settings apply immediately:
 - **Touch Feedback**: Touch Vibrate toggle, Vibration Strength (`System`, `Light`, `Medium`, `Strong`), Touch Sound toggle, Sound Volume slider.
 - **Typing & Layout**: Word Suggestions (English), Top Utility & Clipboard Bar, Learn Typed Words (+ Clear), Split Keyboard (Unfolded), Swipe Backspace to Delete Words, Double-Space for Period, Key Preview Popup, Secondary Symbols, Long-Press Delay, Auto-Capitalization, Spacebar Cursor Slide, Keyboard Theme (`System`, `Dark`, `AMOLED`, `Light`), Keyboard Height (`Compact`, `Normal`, `Tall`).
-- **Trackpad**: Cursor Size (`Small`, `Normal`, `Large`), Cursor Speed, Two-Finger Scroll Speed, Spacebar Hold for Trackpad delay.
+- **Trackpad**: Cursor Size (`Small`, `Normal`, `Large`), Cursor Speed, Two-Finger Scroll Speed, Spacebar Hold for Trackpad delay, Scroll Direction (`Natural` / `Classic`), Precision Fine-Aim, Three-Finger Gestures, Trackpad Quick Action Dock.
 - **Built-in Docs & Test Sandbox**: Visual Touch Panel Guide and a Live Test Sandbox text box.
 
 ---
@@ -137,7 +140,7 @@ keyss/
     │   └── MainActivity.kt                    # Quick setup launcher & test sandbox
     └── res/
         ├── drawable/                          # Adaptive app icon layers (background, foreground, monochrome)
-        ├── mipmap-anydpi-v26/                 # Adaptive launcher icon configs
+        ├── mipmap-anydpi/                     # Adaptive launcher icon configs
         └── xml/                               # IME method.xml & accessibility_service_config.xml
 ```
 

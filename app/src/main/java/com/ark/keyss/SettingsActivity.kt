@@ -532,6 +532,52 @@ fun KeyssConfigurationScreen(
                         KeyssSettings.update(context) { it.copy(trackpadHoldDelayMs = snapped) }
                     }
                 )
+
+                SectionDivider()
+
+                SettingSegmentedRow(
+                    title = "Scroll Direction",
+                    subtitle = "Natural matches touchscreen/macOS; Classic reverses two-finger scroll",
+                    options = listOf("Natural", "Classic"),
+                    selectedIndex = if (config.trackpadNaturalScroll) 0 else 1,
+                    enabled = true,
+                    onSelect = { idx ->
+                        KeyssSettings.update(context) { it.copy(trackpadNaturalScroll = (idx == 0)) }
+                    }
+                )
+
+                SectionDivider()
+
+                SettingToggleRow(
+                    title = "Precision Fine-Aim",
+                    subtitle = "Smooth damping on ultra-slow finger movements for 1-character targeting",
+                    checked = config.trackpadPrecisionAim,
+                    onCheckedChange = { enabled ->
+                        KeyssSettings.update(context) { it.copy(trackpadPrecisionAim = enabled) }
+                    }
+                )
+
+                SectionDivider()
+
+                SettingToggleRow(
+                    title = "Three-Finger Gestures",
+                    subtitle = "3-finger tap clicks & pastes at cursor; 3-finger swipe right/left goes Back/Forward",
+                    checked = config.trackpadThreeFingerGestures,
+                    onCheckedChange = { enabled ->
+                        KeyssSettings.update(context) { it.copy(trackpadThreeFingerGestures = enabled) }
+                    }
+                )
+
+                SectionDivider()
+
+                SettingToggleRow(
+                    title = "Trackpad Quick Action Dock",
+                    subtitle = "Pin Copy, Paste, Undo, Esc, and Enter along the bottom edge of the Touch Panel",
+                    checked = config.trackpadQuickDock,
+                    onCheckedChange = { enabled ->
+                        KeyssSettings.update(context) { it.copy(trackpadQuickDock = enabled) }
+                    }
+                )
             }
 
             // SECTION 3B: TOUCH PANEL DOCUMENTATION & VISUAL GUIDE
@@ -580,6 +626,11 @@ fun KeyssConfigurationScreen(
                         description = "Toggle Move UI to Top ON/OFF (lights up blue when active)"
                     )
                     GuideButtonItem(
+                        badgeType = GuideBadgeType.DOCK,
+                        position = "Bottom-Center (Quick Dock)",
+                        description = "1-tap Copy, Paste, Undo, Esc, and Enter right from the Touch Panel"
+                    )
+                    GuideButtonItem(
                         badgeType = GuideBadgeType.DOT,
                         position = "Bottom-Right Dot",
                         description = "Minimize keyboard into a thin bottom bar (tap the bar to restore)"
@@ -603,7 +654,7 @@ fun KeyssConfigurationScreen(
                     )
                     GuideGestureItem(
                         gesture = "1-Finger Move",
-                        action = "Move the on-screen cursor pointer"
+                        action = "Move the on-screen cursor pointer (slow moves engage Precision Fine-Aim)"
                     )
                     GuideGestureItem(
                         gesture = "1-Finger Tap",
@@ -619,7 +670,15 @@ fun KeyssConfigurationScreen(
                     )
                     GuideGestureItem(
                         gesture = "2-Finger Drag",
-                        action = "Scroll vertically or horizontally"
+                        action = "Scroll vertically or horizontally (Natural or Classic direction)"
+                    )
+                    GuideGestureItem(
+                        gesture = "3-Finger Tap",
+                        action = "Middle-click paste (clicks at cursor and pastes clipboard)"
+                    )
+                    GuideGestureItem(
+                        gesture = "3-Finger Swipe → / ←",
+                        action = "Navigate Back (swipe right) or Forward (swipe left)"
                     )
                     GuideGestureItem(
                         gesture = "1-Finger Hold + 2nd Move",
@@ -958,7 +1017,8 @@ private enum class GuideBadgeType {
     DOT_ACTIVE,
     CONFIG,
     SHIFT,
-    LOCK
+    LOCK,
+    DOCK
 }
 
 @Composable
@@ -1039,6 +1099,25 @@ private fun TouchPanelDiagram() {
         ) {
             GuideBadge(GuideBadgeType.DOT_ACTIVE, compact = true)
             DiagramChip("Move UI")
+        }
+
+        // Bottom-Center: Quick Dock
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xDC0B0B0D))
+                .border(1.dp, Color(0xFF454752), RoundedCornerShape(8.dp))
+                .padding(horizontal = 7.dp, vertical = 2.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "Quick Dock",
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color(0xFFD6DAEA),
+                maxLines = 1
+            )
         }
 
         // Bottom-Right: Minimize
@@ -1193,6 +1272,25 @@ private fun GuideBadge(type: GuideBadgeType, compact: Boolean = false) {
                             strokeWidth = stroke,
                             cap = StrokeCap.Round
                         )
+                    }
+                }
+                GuideBadgeType.DOCK -> {
+                    Canvas(modifier = Modifier.size(iconSize)) {
+                        val w = size.width
+                        val h = size.height
+                        val barColor = Color(0xFFD6D6DF)
+                        val stroke = 1.4.dp.toPx()
+                        drawRoundRect(
+                            color = barColor,
+                            topLeft = Offset(w * 0.06f, h * 0.24f),
+                            size = Size(w * 0.88f, h * 0.52f),
+                            cornerRadius = CornerRadius(h * 0.26f, h * 0.26f),
+                            style = Stroke(width = stroke)
+                        )
+                        val dotR = 1.05.dp.toPx()
+                        drawCircle(color = barColor, radius = dotR, center = Offset(w * 0.28f, h * 0.50f))
+                        drawCircle(color = barColor, radius = dotR, center = Offset(w * 0.50f, h * 0.50f))
+                        drawCircle(color = barColor, radius = dotR, center = Offset(w * 0.72f, h * 0.50f))
                     }
                 }
                 GuideBadgeType.DOT, GuideBadgeType.DOT_ACTIVE -> Unit

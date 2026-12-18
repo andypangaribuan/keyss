@@ -687,6 +687,11 @@ class KeyssInputMethodService :
         handleKeyAction(action, ctrlActive, altActive)
     }
 
+    internal fun sendBrowserForward() {
+        val ic: InputConnection = currentInputConnection ?: return
+        sendHardwareKey(ic, KeyEvent.KEYCODE_FORWARD, 0)
+    }
+
     internal fun performTextSelectionByDelta(dxPx: Float, dyPx: Float) {
         val density = resources.displayMetrics.density
         val charWidthPx = 8.25f * density

@@ -264,6 +264,18 @@ object TrackpadController {
         service?.performRightClick()
     }
 
+    fun performThreeFingerTap() {
+        service?.performThreeFingerTap()
+    }
+
+    fun performThreeFingerBack() {
+        service?.performThreeFingerBack()
+    }
+
+    fun performThreeFingerForward() {
+        service?.performThreeFingerForward()
+    }
+
     fun scrollBy(dx: Float, dy: Float) {
         service?.scrollBy(dx, dy)
     }
@@ -537,13 +549,25 @@ class KeyssAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun computeCursorGain(speed: Float): Float {
+        val cfg = KeyssSettings.config.value
+        val baseGain = if (cfg.trackpadPrecisionAim) {
+            if (speed < 4.0f) {
+                val t = (speed / 4.0f).coerceIn(0f, 1f)
+                0.42f + 0.93f * t * t
+            } else {
+                1.35f + min((speed - 4.0f) * 0.052f, 1.85f)
+            }
+        } else {
+            1.35f + min(speed * 0.045f, 1.65f)
+        }
+        return baseGain * cfg.trackpadCursorSpeed
+    }
+
     fun moveCursorBy(dx: Float, dy: Float) {
         runOnMain {
             syncBoundsFromCursorViewIfNeeded()
-            val speed = hypot(dx, dy)
-            // Laptop-like pointer acceleration curve scaled by user cursor speed setting
-            val speedScale = KeyssSettings.config.value.trackpadCursorSpeed
-            val gain = (1.35f + min(speed * 0.045f, 1.65f)) * speedScale
+            val gain = computeCursorGain(hypot(dx, dy))
             cursorX = (cursorX + dx * gain).coerceIn(2f, (screenWidth - 2).toFloat())
             cursorY = (cursorY + dy * gain).coerceIn(2f, (screenHeight - 2).toFloat())
             cursorView?.updatePosition(cursorX, cursorY)
@@ -554,7 +578,9 @@ class KeyssAccessibilityService : AccessibilityService() {
         runOnMain {
             if (isUnbound) return@runOnMain
             syncBoundsFromCursorViewIfNeeded()
-            val scrollGain = 2.2f * KeyssSettings.config.value.trackpadScrollSpeed
+            val cfg = KeyssSettings.config.value
+            val dir = if (cfg.trackpadNaturalScroll) 1f else -1f
+            val scrollGain = 2.2f * cfg.trackpadScrollSpeed * dir
             val scaledDx = dx * scrollGain
             val scaledDy = dy * scrollGain
             pendingScrollDx += scaledDx
@@ -720,9 +746,7 @@ class KeyssAccessibilityService : AccessibilityService() {
     fun dragBy(dx: Float, dy: Float) {
         runOnMain {
             syncBoundsFromCursorViewIfNeeded()
-            val speed = hypot(dx, dy)
-            val speedScale = KeyssSettings.config.value.trackpadCursorSpeed
-            val gain = (1.35f + min(speed * 0.045f, 1.65f)) * speedScale
+            val gain = computeCursorGain(hypot(dx, dy))
             cursorX = (cursorX + dx * gain).coerceIn(2f, (screenWidth - 2).toFloat())
             cursorY = (cursorY + dy * gain).coerceIn(2f, (screenHeight - 2).toFloat())
             cursorView?.updatePosition(cursorX, cursorY)
@@ -960,6 +984,59 @@ class KeyssAccessibilityService : AccessibilityService() {
             cursorView?.animateClick(isDouble = true)
             dispatchRightClickAt(x = x, y = y, retriesLeft = 2)
         }, 30L)
+    }
+
+    /**
+     * 3-Finger Tap: Linux/X11-style middle-click paste — clicks at the cursor to focus/place
+     * the caret, then immediately pastes clipboard content.
+     */
+    fun performThreeFingerTap() {
+        mainHandler.postDelayed({
+            if (isUnbound) return@postDelayed
+            val x = cursorX
+            val y = cursorY
+            lastCaretX = x
+            lastCaretY = y
+            hasLastCaret = true
+            hasActiveShiftSelection = false
+            cursorView?.animateClick(isDouble = true)
+            dispatchTapAt(
+                x = x,
+                y = y,
+                retriesLeft = 2,
+                durationMs = 35L,
+                onComplete = {
+                    mainHandler.postDelayed({
+                        if (isUnbound) return@postDelayed
+                        TrackpadController.imeService?.dispatchFromController(
+                            KeyAction.EditCommand(EditCommandType.PASTE),
+                            ctrlActive = false,
+                            altActive = false
+                        )
+                        if (TrackpadController.isKeyboardLocked.value) {
+                            TrackpadController.imeService?.keepImeWindowAlive(reapplyShift = false)
+                        }
+                    }, 70L)
+                }
+            )
+        }, 30L)
+    }
+
+    fun performThreeFingerBack() {
+        mainHandler.postDelayed({
+            if (isUnbound) return@postDelayed
+            try {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+            } catch (_: Exception) {
+            }
+        }, 20L)
+    }
+
+    fun performThreeFingerForward() {
+        mainHandler.postDelayed({
+            if (isUnbound) return@postDelayed
+            TrackpadController.imeService?.sendBrowserForward()
+        }, 20L)
     }
 
     private fun dispatchRightClickAt(x: Float, y: Float, retriesLeft: Int) {

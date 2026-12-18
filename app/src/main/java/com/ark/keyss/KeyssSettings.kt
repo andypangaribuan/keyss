@@ -72,7 +72,11 @@ data class KeyssConfig(
     val cursorSize: CursorSizePreset = CursorSizePreset.NORMAL,
     val trackpadCursorSpeed: Float = 1.0f,
     val trackpadScrollSpeed: Float = 1.0f,
-    val trackpadHoldDelayMs: Int = 360
+    val trackpadHoldDelayMs: Int = 360,
+    val trackpadNaturalScroll: Boolean = true,
+    val trackpadPrecisionAim: Boolean = true,
+    val trackpadThreeFingerGestures: Boolean = true,
+    val trackpadQuickDock: Boolean = true
 )
 
 object KeyssSettings {
@@ -99,6 +103,10 @@ object KeyssSettings {
     private const val KEY_TRACKPAD_CURSOR_SPEED = "trackpad_cursor_speed"
     private const val KEY_TRACKPAD_SCROLL_SPEED = "trackpad_scroll_speed"
     private const val KEY_TRACKPAD_HOLD_DELAY = "trackpad_hold_delay_ms"
+    private const val KEY_TRACKPAD_NATURAL_SCROLL = "trackpad_natural_scroll"
+    private const val KEY_TRACKPAD_PRECISION_AIM = "trackpad_precision_aim"
+    private const val KEY_TRACKPAD_THREE_FINGER = "trackpad_three_finger_gestures"
+    private const val KEY_TRACKPAD_QUICK_DOCK = "trackpad_quick_dock"
 
     @Volatile
     private var prefs: SharedPreferences? = null
@@ -146,7 +154,11 @@ object KeyssSettings {
             ),
             trackpadCursorSpeed = sp.getFloat(KEY_TRACKPAD_CURSOR_SPEED, 1.0f).coerceIn(0.5f, 2.0f),
             trackpadScrollSpeed = sp.getFloat(KEY_TRACKPAD_SCROLL_SPEED, 1.0f).coerceIn(0.5f, 2.0f),
-            trackpadHoldDelayMs = sp.getInt(KEY_TRACKPAD_HOLD_DELAY, 360).coerceIn(250, 600)
+            trackpadHoldDelayMs = sp.getInt(KEY_TRACKPAD_HOLD_DELAY, 360).coerceIn(250, 600),
+            trackpadNaturalScroll = sp.getBoolean(KEY_TRACKPAD_NATURAL_SCROLL, true),
+            trackpadPrecisionAim = sp.getBoolean(KEY_TRACKPAD_PRECISION_AIM, true),
+            trackpadThreeFingerGestures = sp.getBoolean(KEY_TRACKPAD_THREE_FINGER, true),
+            trackpadQuickDock = sp.getBoolean(KEY_TRACKPAD_QUICK_DOCK, true)
         )
     }
 
@@ -179,6 +191,10 @@ object KeyssSettings {
                 putFloat(KEY_TRACKPAD_CURSOR_SPEED, updated.trackpadCursorSpeed)
                 putFloat(KEY_TRACKPAD_SCROLL_SPEED, updated.trackpadScrollSpeed)
                 putInt(KEY_TRACKPAD_HOLD_DELAY, updated.trackpadHoldDelayMs)
+                putBoolean(KEY_TRACKPAD_NATURAL_SCROLL, updated.trackpadNaturalScroll)
+                putBoolean(KEY_TRACKPAD_PRECISION_AIM, updated.trackpadPrecisionAim)
+                putBoolean(KEY_TRACKPAD_THREE_FINGER, updated.trackpadThreeFingerGestures)
+                putBoolean(KEY_TRACKPAD_QUICK_DOCK, updated.trackpadQuickDock)
                 apply()
             }
         }

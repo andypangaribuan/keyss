@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -188,6 +190,8 @@ private val KeycapCornerShape = RoundedCornerShape(7.dp)
 private val PopupCornerShape = RoundedCornerShape(12.dp)
 private val TrackpadCornerShape = RoundedCornerShape(12.dp)
 private val BannerCornerShape = RoundedCornerShape(10.dp)
+private val DockPillShape = RoundedCornerShape(14.dp)
+private val DockItemShape = RoundedCornerShape(11.dp)
 private val MinimizedBarShape = RoundedCornerShape(2.dp)
 
 private data class KeyId(val row: Int, val col: Int)
@@ -1039,6 +1043,8 @@ fun SamsungKeyboardScreen(
                         colors = colors,
                         totalHeight = totalKeyboardHeight,
                         uiMovedToTop = uiMovedToTop,
+                        showQuickDock = config.trackpadQuickDock,
+                        audioManager = audioManager,
                         onSwitchToAbc = { TrackpadController.setMode(KeyboardMode.LETTERS) },
                         onOpenSettings = { TrackpadController.openSettings(context) },
                         onHideKeyboard = {
@@ -1052,6 +1058,9 @@ fun SamsungKeyboardScreen(
                         },
                         onMinimizeKeyboard = {
                             TrackpadController.setMinimized(true)
+                        },
+                        onQuickAction = { action ->
+                            currentOnKeyAction(action, false, false)
                         }
                     )
                 }
@@ -1693,11 +1702,14 @@ private fun TrackpadModeView(
     colors: SamsungKeyboardColors,
     totalHeight: Dp,
     uiMovedToTop: Boolean,
+    showQuickDock: Boolean,
+    audioManager: AudioManager?,
     onSwitchToAbc: () -> Unit,
     onOpenSettings: () -> Unit,
     onHideKeyboard: () -> Unit,
     onToggleMoveUiToTop: () -> Unit,
-    onMinimizeKeyboard: () -> Unit
+    onMinimizeKeyboard: () -> Unit,
+    onQuickAction: (KeyAction) -> Unit
 ) {
     val view = LocalView.current
     val context = LocalContext.current
@@ -1708,6 +1720,8 @@ private fun TrackpadModeView(
 
     val singleTapSlopPx = with(density) { 16.dp.toPx() }
     val twoFingerTapSlopPx = with(density) { 20.dp.toPx() }
+    val threeFingerTapSlopPx = with(density) { 26.dp.toPx() }
+    val threeFingerSwipeThresholdPx = with(density) { 46.dp.toPx() }
     val moveThresholdPx = with(density) { 3.2.dp.toPx() }
     val holdDragTriggerPx = with(density) { 6.dp.toPx() }
 
@@ -1734,14 +1748,19 @@ private fun TrackpadModeView(
 
                     var maxPointers = 1
                     var secondPointerDownTime = 0L
+                    var thirdPointerDownTime = 0L
                     var dragStartCursor = initialCursor
                     var totalMovement = 0f
                     var primaryMoveSinceSecondDown = 0f
                     var secondaryMoveSinceSecondDown = 0f
                     var twoFingerMovement = 0f
+                    var threeFingerTotalDx = 0f
+                    var threeFingerTotalDy = 0f
+                    var threeFingerMovement = 0f
                     var isTwoFingerScrolling = false
                     var isOneFingerHoldDrag = false
                     var didOneFingerHoldDrag = false
+                    var didThreeFingerSwipe = false
                     var primaryPointerId = firstDown.id
 
                     while (true) {
@@ -1775,6 +1794,24 @@ private fun TrackpadModeView(
                                 dragStartCursor = TrackpadController.getCursorPosition()
                             }
                         }
+                        if (activeChanges.size >= 3 && thirdPointerDownTime == 0L) {
+                            thirdPointerDownTime = System.currentTimeMillis()
+                            threeFingerTotalDx = 0f
+                            threeFingerTotalDy = 0f
+                            threeFingerMovement = 0f
+                            if (thirdPointerDownTime - startTime < 180L) {
+                                if (isTwoFingerScrolling) {
+                                    TrackpadController.endScroll()
+                                    isTwoFingerScrolling = false
+                                }
+                                if (totalMovement < threeFingerTapSlopPx) {
+                                    TrackpadController.setCursorPosition(
+                                        initialCursor.first,
+                                        initialCursor.second
+                                    )
+                                }
+                            }
+                        }
 
                         if (isOneFingerHoldDrag) {
                             if (primaryChange == null) {
@@ -1797,6 +1834,39 @@ private fun TrackpadModeView(
                                     }
                                 }
                             }
+                        } else if (activeChanges.size >= 3) {
+                            if (KeyssSettings.config.value.trackpadThreeFingerGestures) {
+                                var sumDx = 0f
+                                var sumDy = 0f
+                                activeChanges.forEach { ch ->
+                                    sumDx += (ch.position.x - ch.previousPosition.x)
+                                    sumDy += (ch.position.y - ch.previousPosition.y)
+                                }
+                                val avgDx = sumDx / activeChanges.size
+                                val avgDy = sumDy / activeChanges.size
+                                val stepDist = hypot(avgDx, avgDy)
+                                threeFingerTotalDx += avgDx
+                                threeFingerTotalDy += avgDy
+                                threeFingerMovement += stepDist
+                                totalMovement += stepDist
+
+                                if (!didThreeFingerSwipe &&
+                                    abs(threeFingerTotalDx) > threeFingerSwipeThresholdPx &&
+                                    abs(threeFingerTotalDx) > abs(threeFingerTotalDy) * 1.35f
+                                ) {
+                                    didThreeFingerSwipe = true
+                                    if (isTwoFingerScrolling) {
+                                        TrackpadController.endScroll()
+                                        isTwoFingerScrolling = false
+                                    }
+                                    performKeyHaptic(view, context, KeyssSettings.config.value, isLongPress = true)
+                                    if (threeFingerTotalDx > 0f) {
+                                        TrackpadController.performThreeFingerBack()
+                                    } else {
+                                        TrackpadController.performThreeFingerForward()
+                                    }
+                                }
+                            }
                         } else if (maxPointers == 1) {
                             val change = primaryChange ?: activeChanges.first()
                             primaryPointerId = change.id
@@ -1808,7 +1878,7 @@ private fun TrackpadModeView(
                             if (totalMovement > moveThresholdPx && stepDist > 0f) {
                                 TrackpadController.moveCursorBy(dx, dy)
                             }
-                        } else if (activeChanges.size >= 2) {
+                        } else if (activeChanges.size >= 2 && maxPointers == 2) {
                             val pChange = primaryChange ?: activeChanges.first()
                             val pDx = pChange.position.x - pChange.previousPosition.x
                             val pDy = pChange.position.y - pChange.previousPosition.y
@@ -1880,6 +1950,10 @@ private fun TrackpadModeView(
 
                     if (isOneFingerHoldDrag) {
                         TrackpadController.endDrag()
+                    } else if (didThreeFingerSwipe) {
+                        if (isTwoFingerScrolling) {
+                            TrackpadController.endScroll()
+                        }
                     } else if (isTwoFingerScrolling) {
                         TrackpadController.endScroll()
                     } else if (!didOneFingerHoldDrag) {
@@ -1898,6 +1972,18 @@ private fun TrackpadModeView(
                             )
                             performKeyHaptic(view, context, KeyssSettings.config.value, isLongPress = true)
                             TrackpadController.performRightClick()
+                        } else if (maxPointers >= 3 &&
+                            KeyssSettings.config.value.trackpadThreeFingerGestures &&
+                            threeFingerMovement <= threeFingerTapSlopPx &&
+                            totalMovement <= threeFingerTapSlopPx * 1.35f &&
+                            duration < 500L
+                        ) {
+                            TrackpadController.setCursorPosition(
+                                initialCursor.first,
+                                initialCursor.second
+                            )
+                            performKeyHaptic(view, context, KeyssSettings.config.value, isLongPress = true)
+                            TrackpadController.performThreeFingerTap()
                         }
                     }
                 }
@@ -1968,6 +2054,21 @@ private fun TrackpadModeView(
                 onMinimizeKeyboard()
             }
         )
+
+        // Bottom-Center Quick Action Dock (Copy, Paste, Undo, Esc, Enter)
+        if (showQuickDock) {
+            TrackpadQuickDock(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 42.dp, end = 42.dp, bottom = 5.dp),
+                onAction = { action ->
+                    val liveCfg = KeyssSettings.config.value
+                    performKeyHaptic(view, context, liveCfg)
+                    playKeyClickSound(audioManager, action, liveCfg)
+                    onQuickAction(action)
+                }
+            )
+        }
 
         // Helpful 1-tap reconnect banner if Android unbound the Accessibility Service (e.g. after app update)
         if (!isServiceConnected) {
@@ -2273,6 +2374,113 @@ private fun CornerBlackDot(
                     color = if (isActive) Color.White else Color(0xFF454752),
                     shape = CircleShape
                 )
+        )
+    }
+}
+
+@Composable
+private fun TrackpadQuickDock(
+    modifier: Modifier = Modifier,
+    onAction: (KeyAction) -> Unit
+) {
+    Row(
+        modifier = modifier
+            .widthIn(max = 320.dp)
+            .fillMaxWidth()
+            .height(28.dp)
+            .clip(DockPillShape)
+            .background(Color(0xDC0B0B0D))
+            .border(1.dp, Color(0xFF454752), DockPillShape)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = true)
+                    down.consume()
+                    waitForUpOrCancellation()?.consume()
+                }
+            }
+            .padding(horizontal = 3.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        TrackpadQuickDockButton(
+            label = "Copy",
+            modifier = Modifier.weight(1f),
+            onClick = { onAction(KeyAction.EditCommand(EditCommandType.COPY)) }
+        )
+        TrackpadQuickDockButton(
+            label = "Paste",
+            modifier = Modifier.weight(1f),
+            onClick = { onAction(KeyAction.EditCommand(EditCommandType.PASTE)) }
+        )
+        TrackpadQuickDockButton(
+            label = "Undo",
+            modifier = Modifier.weight(1f),
+            onClick = { onAction(KeyAction.EditCommand(EditCommandType.UNDO)) }
+        )
+        TrackpadQuickDockButton(
+            label = "Esc",
+            modifier = Modifier.weight(0.88f),
+            onClick = { onAction(KeyAction.SendKeyEvent(KeyEvent.KEYCODE_ESCAPE)) }
+        )
+        TrackpadQuickDockButton(
+            label = "↵",
+            isAccent = true,
+            modifier = Modifier.weight(0.88f),
+            onClick = { onAction(KeyAction.Enter) }
+        )
+    }
+}
+
+@Composable
+private fun TrackpadQuickDockButton(
+    label: String,
+    modifier: Modifier = Modifier,
+    isAccent: Boolean = false,
+    onClick: () -> Unit
+) {
+    val currentOnClick by rememberUpdatedState(onClick)
+    var isPressed by remember { mutableStateOf(false) }
+    val bg = when {
+        isPressed -> Color(0xFF3E67D6)
+        isAccent -> Color(0x443E67D6)
+        else -> Color.Transparent
+    }
+    val textColor = when {
+        isPressed -> Color.White
+        isAccent -> Color(0xFF9BB8FF)
+        else -> Color(0xFFD6D6DF)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .clip(DockItemShape)
+            .background(bg)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    isPressed = true
+                    val up = try {
+                        waitForUpOrCancellation()
+                    } finally {
+                        isPressed = false
+                    }
+                    if (up != null) {
+                        up.consume()
+                        currentOnClick()
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = textColor,
+            fontSize = if (isAccent) 13.sp else 11.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            maxLines = 1
         )
     }
 }
