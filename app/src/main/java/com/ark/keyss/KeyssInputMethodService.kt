@@ -125,6 +125,9 @@ class KeyssInputMethodService :
             if (currentMode == KeyboardMode.EMOJI || currentMode == KeyboardMode.CLIPBOARD) {
                 TrackpadController.setMode(KeyboardMode.LETTERS)
             }
+            if (!TrackpadController.isKeyboardLocked.value && TrackpadController.isMinimized.value) {
+                TrackpadController.setMinimized(false)
+            }
         }
         TrackpadController.setImeVisible(true)
         shadowWordBuffer.setLength(0)
@@ -325,6 +328,9 @@ class KeyssInputMethodService :
     }
 
     internal fun refreshSuggestions() {
+        if (TrackpadController.mode.value == KeyboardMode.TRACKPAD || TrackpadController.isMinimized.value) {
+            return
+        }
         if (!isSuggestionsAllowedForEditor(currentInputEditorInfo)) {
             TrackpadController.updateSuggestions(emptyList())
             return
@@ -416,8 +422,14 @@ class KeyssInputMethodService :
             return BackspaceCapture(deletedText = null, completedWholeWord = false)
         }
         val lastChar = before[before.length - 1]
-        if (Character.isLowSurrogate(lastChar) && before.length >= 2) {
-            return BackspaceCapture(deletedText = before.toString(), completedWholeWord = true)
+        // Avoid capturing partial UTF-16 surrogates / ZWJ emoji sequences
+        if (lastChar.code >= 0x0080 &&
+            (Character.isLowSurrogate(lastChar) ||
+                Character.isHighSurrogate(lastChar) ||
+                lastChar == '\uFE0F' ||
+                lastChar == '\u200D')
+        ) {
+            return BackspaceCapture(deletedText = null, completedWholeWord = true)
         }
         val deletedStr = lastChar.toString()
         val isWordEndBoundary = lastChar == '\n' ||
@@ -687,6 +699,12 @@ class KeyssInputMethodService :
         handleKeyAction(action, ctrlActive, altActive)
     }
 
+    internal fun sendBrowserBack(): Boolean {
+        val ic: InputConnection = currentInputConnection ?: return false
+        sendHardwareKey(ic, KeyEvent.KEYCODE_BACK, 0)
+        return true
+    }
+
     internal fun sendBrowserForward() {
         val ic: InputConnection = currentInputConnection ?: return
         sendHardwareKey(ic, KeyEvent.KEYCODE_FORWARD, 0)
@@ -886,7 +904,11 @@ class KeyssInputMethodService :
                         }
                         mainHandler.postDelayed({
                             if (!isServiceDestroyed) {
-                                ClipboardManagerStore.syncFromSystemClipboard(this, markAsFreshQuickPaste = true)
+                                ClipboardManagerStore.syncFromSystemClipboard(
+                                    context = this,
+                                    markAsFreshQuickPaste = true,
+                                    onlyMarkFreshIfChanged = true
+                                )
                             }
                         }, 90L)
                     }
@@ -896,7 +918,11 @@ class KeyssInputMethodService :
                         }
                         mainHandler.postDelayed({
                             if (!isServiceDestroyed) {
-                                ClipboardManagerStore.syncFromSystemClipboard(this, markAsFreshQuickPaste = true)
+                                ClipboardManagerStore.syncFromSystemClipboard(
+                                    context = this,
+                                    markAsFreshQuickPaste = true,
+                                    onlyMarkFreshIfChanged = true
+                                )
                             }
                         }, 90L)
                     }

@@ -757,6 +757,7 @@ class KeyssAccessibilityService : AccessibilityService() {
         runOnMain {
             if (!isDraggingGesture || isUnbound) return@runOnMain
             isDraggingGesture = false
+            consecutiveTapCount = 0
             cursorView?.stopSelectionPreview()
 
             val startX = dragTouchX
@@ -807,6 +808,7 @@ class KeyssAccessibilityService : AccessibilityService() {
     fun performShiftClick() {
         mainHandler.postDelayed({
             if (isUnbound) return@postDelayed
+            consecutiveTapCount = 0
             val targetX = cursorX
             val targetY = cursorY
             val startX = lastCaretX
@@ -979,6 +981,7 @@ class KeyssAccessibilityService : AccessibilityService() {
     fun performRightClick() {
         mainHandler.postDelayed({
             if (isUnbound) return@postDelayed
+            consecutiveTapCount = 0
             val x = cursorX
             val y = cursorY
             cursorView?.animateClick(isDouble = true)
@@ -993,6 +996,7 @@ class KeyssAccessibilityService : AccessibilityService() {
     fun performThreeFingerTap() {
         mainHandler.postDelayed({
             if (isUnbound) return@postDelayed
+            consecutiveTapCount = 0
             val x = cursorX
             val y = cursorY
             lastCaretX = x
@@ -1025,9 +1029,20 @@ class KeyssAccessibilityService : AccessibilityService() {
     fun performThreeFingerBack() {
         mainHandler.postDelayed({
             if (isUnbound) return@postDelayed
-            try {
-                performGlobalAction(GLOBAL_ACTION_BACK)
-            } catch (_: Exception) {
+            consecutiveTapCount = 0
+            val sentToApp = TrackpadController.imeService?.sendBrowserBack() == true
+            if (!sentToApp) {
+                try {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                } catch (_: Exception) {
+                }
+            }
+            if (TrackpadController.isKeyboardLocked.value) {
+                mainHandler.postDelayed({
+                    if (!isUnbound && TrackpadController.isKeyboardLocked.value) {
+                        TrackpadController.imeService?.keepImeWindowAlive(reapplyShift = false)
+                    }
+                }, 120L)
             }
         }, 20L)
     }
@@ -1035,7 +1050,15 @@ class KeyssAccessibilityService : AccessibilityService() {
     fun performThreeFingerForward() {
         mainHandler.postDelayed({
             if (isUnbound) return@postDelayed
+            consecutiveTapCount = 0
             TrackpadController.imeService?.sendBrowserForward()
+            if (TrackpadController.isKeyboardLocked.value) {
+                mainHandler.postDelayed({
+                    if (!isUnbound && TrackpadController.isKeyboardLocked.value) {
+                        TrackpadController.imeService?.keepImeWindowAlive(reapplyShift = false)
+                    }
+                }, 120L)
+            }
         }, 20L)
     }
 

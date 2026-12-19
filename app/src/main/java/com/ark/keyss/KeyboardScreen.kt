@@ -330,6 +330,7 @@ private class ActiveKeyTouch(
     var rect: Rect,
     val downPos: Offset,
     val downTime: Long,
+    var currentPos: Offset = downPos,
     var isCommitted: Boolean = false,
     var isCancelled: Boolean = false,
     var isSubCharActive: Boolean = false,
@@ -606,6 +607,7 @@ fun SamsungKeyboardScreen(
     var altActive by remember { mutableStateOf(false) }
     var lastShiftTapTime by remember { mutableLongStateOf(0L) }
     var manualShiftOff by remember { mutableStateOf(false) }
+    var shiftSetByAutoCaps by remember { mutableStateOf(false) }
 
     val view = LocalView.current
     val context = LocalContext.current
@@ -674,12 +676,16 @@ fun SamsungKeyboardScreen(
     var isSpacebarSlidingUi by remember { mutableStateOf(false) }
     var gridSize by remember { mutableStateOf(IntSize.Zero) }
 
-    // Auto-expire fresh quick-paste pill after its 2-minute TTL
+    // Auto-expire fresh quick-paste pill after its 2-minute TTL (handles re-copied identical text too)
     LaunchedEffect(quickPasteText) {
-        if (quickPasteText != null) {
+        while (quickPasteText != null) {
             val remaining = ClipboardManagerStore.remainingQuickPasteTtlMs()
+            if (remaining <= 0L) {
+                ClipboardManagerStore.getValidQuickPaste()
+                break
+            }
             delay(remaining + 50L)
-            ClipboardManagerStore.getValidQuickPaste()
+            if (ClipboardManagerStore.getValidQuickPaste() == null) break
         }
     }
 
@@ -699,17 +705,37 @@ fun SamsungKeyboardScreen(
         isSpacebarSlidingUi = false
     }
 
+    fun isShiftFingerHeld(): Boolean =
+        activeTouches.values.any { it.spec.action is KeyAction.Shift }
+
+    fun isCtrlFingerHeld(): Boolean =
+        activeTouches.values.any { it.spec.action is KeyAction.ToggleCtrl }
+
+    fun isAltFingerHeld(): Boolean =
+        activeTouches.values.any { it.spec.action is KeyAction.ToggleAlt }
+
     // Apply editor-requested auto-capitalization (only in prose fields that set CAP_* flags)
     LaunchedEffect(autoCapsEvent, config.autoCapitalization) {
-        if (!config.autoCapitalization) return@LaunchedEffect
+        if (!config.autoCapitalization) {
+            if (shiftSetByAutoCaps && shiftState == ShiftState.ON && !isShiftFingerHeld()) {
+                shiftState = ShiftState.OFF
+                shiftSetByAutoCaps = false
+            }
+            return@LaunchedEffect
+        }
         val shouldCap = autoCapsEvent.first
         if (mode == KeyboardMode.LETTERS && shiftState != ShiftState.CAPS_LOCK) {
             if (shouldCap) {
                 if (!manualShiftOff && shiftState == ShiftState.OFF) {
                     shiftState = ShiftState.ON
+                    shiftSetByAutoCaps = true
                 }
             } else {
                 manualShiftOff = false
+                if (shiftSetByAutoCaps && shiftState == ShiftState.ON && !isShiftFingerHeld()) {
+                    shiftState = ShiftState.OFF
+                    shiftSetByAutoCaps = false
+                }
             }
         }
     }
@@ -798,15 +824,6 @@ fun SamsungKeyboardScreen(
         }
     }
 
-    fun isShiftFingerHeld(): Boolean =
-        activeTouches.values.any { it.spec.action is KeyAction.Shift }
-
-    fun isCtrlFingerHeld(): Boolean =
-        activeTouches.values.any { it.spec.action is KeyAction.ToggleCtrl }
-
-    fun isAltFingerHeld(): Boolean =
-        activeTouches.values.any { it.spec.action is KeyAction.ToggleAlt }
-
     fun markHeldModifiersChording() {
         activeTouches.values.forEach { t ->
             if (t.spec.action is KeyAction.Shift ||
@@ -850,6 +867,7 @@ fun SamsungKeyboardScreen(
                     !isShiftFingerHeld()
                 ) {
                     shiftState = ShiftState.OFF
+                    shiftSetByAutoCaps = false
                 }
                 if (ctrlActive && !isCtrlFingerHeld()) ctrlActive = false
                 if (altActive && !isAltFingerHeld()) altActive = false
@@ -905,7 +923,7 @@ fun SamsungKeyboardScreen(
                     previewHideJob?.cancel()
                     activePreview = null
                     val startIdx = computePunctuationSelectedIndex(
-                        fingerX = touch.downPos.x,
+                        fingerX = touch.currentPos.x,
                         keyRect = touch.rect,
                         charsCount = popupChars.size,
                         containerWidthPx = gridSize.width.toFloat().coerceAtLeast(1f),
@@ -1007,7 +1025,7 @@ fun SamsungKeyboardScreen(
                     .fillMaxWidth()
                     .height(4.dp)
                     .clip(MinimizedBarShape)
-                    .background(Color(0xFFD6D6DF))
+                    .background(colors.functionalKeyText.copy(alpha = 0.65f))
             )
         }
         return
@@ -1085,6 +1103,7 @@ fun SamsungKeyboardScreen(
                             playKeyClickSound(audioManager, KeyAction.CommitText(" "), liveCfg)
                             if (shiftState == ShiftState.ON && !isShiftFingerHeld()) {
                                 shiftState = ShiftState.OFF
+                                shiftSetByAutoCaps = false
                             }
                             manualShiftOff = false
                             TrackpadController.acceptSuggestion(word)
@@ -1257,6 +1276,7 @@ fun SamsungKeyboardScreen(
                                                         }
                                                     }
                                                     hit.spec.action is KeyAction.Shift -> {
+                                                        shiftSetByAutoCaps = false
                                                         shiftState = when (shiftState) {
                                                             ShiftState.OFF -> {
                                                                 manualShiftOff = false
@@ -1309,6 +1329,7 @@ fun SamsungKeyboardScreen(
                                                                     !touch.isBackspaceSwiping &&
                                                                     activeTouches[touch.pointerId] === touch
                                                                 ) {
+                                                                    touch.initialBackspaceCapture = null
                                                                     repeats++
                                                                     val repeatCfg = KeyssSettings.config.value
                                                                     performKeyHaptic(view, context, repeatCfg)
@@ -1330,6 +1351,7 @@ fun SamsungKeyboardScreen(
                                         } else if (isMove) {
                                             val touch = activeTouches[change.id]
                                             if (touch != null) {
+                                                touch.currentPos = change.position
                                                 if (touch.spec.action is KeyAction.Backspace &&
                                                     KeyssSettings.config.value.swipeBackspaceWordDelete
                                                 ) {
@@ -1794,17 +1816,19 @@ private fun TrackpadModeView(
                                 dragStartCursor = TrackpadController.getCursorPosition()
                             }
                         }
+                        val threeFingerEnabled = KeyssSettings.config.value.trackpadThreeFingerGestures
+
                         if (activeChanges.size >= 3 && thirdPointerDownTime == 0L) {
                             thirdPointerDownTime = System.currentTimeMillis()
                             threeFingerTotalDx = 0f
                             threeFingerTotalDy = 0f
                             threeFingerMovement = 0f
-                            if (thirdPointerDownTime - startTime < 180L) {
+                            if (threeFingerEnabled && !isOneFingerHoldDrag) {
                                 if (isTwoFingerScrolling) {
                                     TrackpadController.endScroll()
                                     isTwoFingerScrolling = false
                                 }
-                                if (totalMovement < threeFingerTapSlopPx) {
+                                if (thirdPointerDownTime - startTime < 180L && totalMovement < threeFingerTapSlopPx) {
                                     TrackpadController.setCursorPosition(
                                         initialCursor.first,
                                         initialCursor.second
@@ -1834,16 +1858,24 @@ private fun TrackpadModeView(
                                     }
                                 }
                             }
-                        } else if (activeChanges.size >= 3) {
-                            if (KeyssSettings.config.value.trackpadThreeFingerGestures) {
-                                var sumDx = 0f
-                                var sumDy = 0f
-                                activeChanges.forEach { ch ->
+                        } else if (threeFingerEnabled && activeChanges.size >= 3) {
+                            if (isTwoFingerScrolling) {
+                                TrackpadController.endScroll()
+                                isTwoFingerScrolling = false
+                            }
+                            var sumDx = 0f
+                            var sumDy = 0f
+                            var movedPointers = 0
+                            activeChanges.forEach { ch ->
+                                if (ch.previousPressed) {
                                     sumDx += (ch.position.x - ch.previousPosition.x)
                                     sumDy += (ch.position.y - ch.previousPosition.y)
+                                    movedPointers++
                                 }
-                                val avgDx = sumDx / activeChanges.size
-                                val avgDy = sumDy / activeChanges.size
+                            }
+                            if (movedPointers > 0) {
+                                val avgDx = sumDx / movedPointers
+                                val avgDy = sumDy / movedPointers
                                 val stepDist = hypot(avgDx, avgDy)
                                 threeFingerTotalDx += avgDx
                                 threeFingerTotalDy += avgDy
@@ -1855,10 +1887,6 @@ private fun TrackpadModeView(
                                     abs(threeFingerTotalDx) > abs(threeFingerTotalDy) * 1.35f
                                 ) {
                                     didThreeFingerSwipe = true
-                                    if (isTwoFingerScrolling) {
-                                        TrackpadController.endScroll()
-                                        isTwoFingerScrolling = false
-                                    }
                                     performKeyHaptic(view, context, KeyssSettings.config.value, isLongPress = true)
                                     if (threeFingerTotalDx > 0f) {
                                         TrackpadController.performThreeFingerBack()
@@ -1878,7 +1906,7 @@ private fun TrackpadModeView(
                             if (totalMovement > moveThresholdPx && stepDist > 0f) {
                                 TrackpadController.moveCursorBy(dx, dy)
                             }
-                        } else if (activeChanges.size >= 2 && maxPointers == 2) {
+                        } else if (activeChanges.size >= 2 && (!threeFingerEnabled || maxPointers == 2)) {
                             val pChange = primaryChange ?: activeChanges.first()
                             val pDx = pChange.position.x - pChange.previousPosition.x
                             val pDy = pChange.position.y - pChange.previousPosition.y

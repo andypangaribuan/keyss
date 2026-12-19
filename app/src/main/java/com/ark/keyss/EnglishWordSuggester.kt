@@ -266,8 +266,10 @@ object EnglishWordSuggester {
             }
         }
         val nextCount = (prevCount + 1).coerceAtMost(9999)
-        // Preserve display casing for camelCase / proper words, otherwise store lowercase
-        val display = if (trimmed.drop(1).any { it in 'A'..'Z' }) trimmed else key
+        // Preserve display casing for genuine mixed/camelCase identifiers (not ALL-CAPS words like SELECT)
+        val hasLower = trimmed.any { it in 'a'..'z' }
+        val hasInnerUpper = trimmed.drop(1).any { it in 'A'..'Z' }
+        val display = if (hasLower && hasInnerUpper) trimmed else key
         learnedCounts[key] = nextCount
         learnedDisplay[key] = display
         _learnedWordCount.value = learnedCounts.size

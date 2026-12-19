@@ -20,7 +20,7 @@ A custom **Android developer keyboard** built with Kotlin and Jetpack Compose, f
   - **Spacebar Cursor Slide**: Swipe left/right across Spacebar to move the text cursor.
   - **Long-Press Spacebar**: Enter Touch Panel (Trackpad) mode.
   - **Swipe-Left on Backspace**: Delete whole words at a time (swipe back right before lifting to restore).
-  - **Long-Press `.`**: Horizontal slide-to-pick punctuation strip (`[ . , ? ! ; : _ - / ]`).
+  - **Long-Press `.`**: Horizontal slide-to-pick punctuation strip (`[ / - _ : ; ! ? , . ]`).
   - **Long-Press `,`**: Open the Emoji Picker.
   - **Double-Space for Period**: Inserts `". "` in prose fields (automatically disabled in code/SQL editors).
   - **Editor-Aware Auto-Capitalization & Contextual Enter Icon**: Respects `EditorInfo` (`Return`, `Search`, `Go`, `Send`, `Next`, `Done`).

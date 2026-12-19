@@ -88,7 +88,7 @@ data class KeySpec(
 
 object SamsungLayouts {
 
-    val periodPopupChars: List<String> = listOf(".", ",", "?", "!", ";", ":", "_", "-", "/")
+    val periodPopupChars: List<String> = listOf("/", "-", "_", ":", ";", "!", "?", ",", ".")
 
     private fun gap(weight: Float) = KeySpec(
         label = "",

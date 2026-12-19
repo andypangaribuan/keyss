@@ -194,7 +194,7 @@ internal fun TopUtilityAndSuggestionBar(
                     ) {
                         Text(
                             text = "Paste:",
-                            color = colors.accentKeyBackground,
+                            color = colors.activeModifierBackground,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1
@@ -739,7 +739,7 @@ internal fun EmojiPanelView(
                 modifier = Modifier
                     .width(54.dp)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(7.dp))
+                    .clip(Shape7dp)
                     .background(colors.functionalKeyBackground)
                     .clickable { onBackToAbc() },
                 contentAlignment = Alignment.Center
@@ -766,7 +766,7 @@ internal fun EmojiPanelView(
                             .weight(1f)
                             .fillMaxHeight()
                             .padding(horizontal = 1.dp)
-                            .clip(RoundedCornerShape(7.dp))
+                            .clip(Shape7dp)
                             .background(
                                 if (isSelected) colors.accentKeyBackground.copy(alpha = 0.25f) else Color.Transparent
                             )
@@ -787,7 +787,7 @@ internal fun EmojiPanelView(
                 modifier = Modifier
                     .width(54.dp)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(7.dp))
+                    .clip(Shape7dp)
                     .background(if (bsPressed) colors.functionalKeyPressed else colors.functionalKeyBackground)
                     .pointerInput(Unit) {
                         awaitEachGesture {
@@ -850,7 +850,7 @@ internal fun ClipboardPanelView(
         ) {
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(7.dp))
+                    .clip(Shape7dp)
                     .background(colors.functionalKeyBackground)
                     .clickable { onBackToAbc() }
                     .padding(horizontal = 10.dp, vertical = 5.dp)
@@ -876,7 +876,7 @@ internal fun ClipboardPanelView(
             if (entries.any { !it.isPinned }) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
+                        .clip(Shape7dp)
                         .background(colors.functionalKeyBackground)
                         .clickable { onClearUnpinned() }
                         .padding(horizontal = 10.dp, vertical = 5.dp)
